@@ -16,8 +16,23 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
+
+# Files that must stay executable after a Mac user unzips them. Python's
+# zipfile takes permissions from the local filesystem, and this build runs on
+# Windows - where there is no execute bit - so a .command would arrive
+# unexecutable and double-clicking it would do nothing at all.
+EXEC_SUFFIXES = {".command", ".sh"}
+
+
+def add_file(z: zipfile.ZipFile, path: Path, arcname: str) -> None:
+    mode = 0o755 if path.suffix in EXEC_SUFFIXES else 0o644
+    info = zipfile.ZipInfo(arcname, date_time=time.localtime(path.stat().st_mtime)[:6])
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = (mode << 16) | 0o600
+    z.writestr(info, path.read_bytes())
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
@@ -98,17 +113,30 @@ def build_mcpb(v: str) -> Path:
 
 
 def build_beta_zip(v: str, rbz: Path, mcpb: Path) -> Path:
+    """The zip a beta user actually opens.
+
+    Layout matters more than tidiness here: the two double-click installers
+    sit at the ROOT, next to the guide, because an architect unzips this and
+    looks for the obvious thing to click. Anything they need is top level;
+    anything they don't is in a subfolder.
+    """
     out = DIST / f"archie-beta-{v}.zip"
+    launchers = {"Instalar Archie (Mac).command", "Instalar Archie (Windows).bat"}
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(rbz, rbz.name)
-        z.write(mcpb, mcpb.name)
-        z.write(ROOT / "docs" / "INSTALL_BETA.md", "INSTALL_BETA.md")
+        # --- what the user sees first, at the root ---
+        z.write(ROOT / "docs" / "INSTALL_BETA.md", "LEEME - Instalar Archie.md")
         for f in sorted((ROOT / "install").glob("*")):
-            if f.is_file():
-                z.write(f, f"install/{f.name}")
-        z.write(ROOT / "server" / "pyproject.toml", "server/pyproject.toml")
+            if f.is_file() and f.name in launchers:
+                add_file(z, f, f.name)
+        add_file(z, rbz, rbz.name)
+        add_file(z, mcpb, mcpb.name)
+        # --- machinery, out of the way ---
+        for f in sorted((ROOT / "install").glob("*")):
+            if f.is_file() and f.name not in launchers:
+                add_file(z, f, f"install/{f.name}")
+        add_file(z, ROOT / "server" / "pyproject.toml", "server/pyproject.toml")
         for f in sorted((ROOT / "server" / "archie_mcp").glob("*.py")):
-            z.write(f, f"server/archie_mcp/{f.name}")
+            add_file(z, f, f"server/archie_mcp/{f.name}")
     return out
 
 

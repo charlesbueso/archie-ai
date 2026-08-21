@@ -1,17 +1,19 @@
-"""Archie beta installer — registers the MCP server with Claude Desktop.
+"""Instalador de Archie — conecta Archie con Claude Desktop.
 
-Run from the unzipped beta folder (any OS):
-    uv run --no-project python install/install.py
-or  python install/install.py          (any Python 3.8+)
+Lo lanzan los instaladores de doble clic; nadie deberia tener que ejecutarlo
+a mano.
 
-What it does:
-  1. checks that `uv` is on PATH (tells you how to get it if not)
-  2. writes ~/Archie/config.json with safe defaults if missing
-  3. backs up Claude Desktop's config, then adds/updates the `archie` server
-     entry pointing at the bundled server source (run via uv)
-  4. prints the two manual steps (install .rbz in SketchUp; restart apps)
+Todo lo que ve el usuario esta en espanol y sin jerga: los usuarios beta son
+arquitectos, no programadores. Las unicas palabras en ingles que aparecen son
+los nombres de los menus de SketchUp, porque asi es exactamente como los ve
+en su pantalla.
 
-It never deletes anything and can be re-run safely.
+Que hace:
+  1. escribe ~/Archie/config.json con valores seguros si no existe
+  2. respalda la configuracion de Claude Desktop y registra el servidor
+  3. imprime los dos pasos que faltan, con lo que va a ver en cada uno
+
+Nunca borra nada y se puede volver a correr sin problema.
 """
 import json
 import platform
@@ -23,77 +25,148 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SERVER_DIR = (HERE.parent / "server").resolve()
 
+# --probar: recorre todo sin escribir nada. Existe para poder verificar un
+# release recien empaquetado sin repuntar la configuracion real de Claude
+# Desktop de quien lo prueba - hacerlo desde una carpeta temporal dejaria a
+# esa persona con Archie apuntando a una carpeta que ya no existe.
+DRY = "--probar" in sys.argv or "--dry-run" in sys.argv
+
 
 def fail(msg: str) -> None:
-    print(f"\n[X] {msg}")
+    print("")
+    print("  ALGO SALIO MAL")
+    print("  " + msg)
+    print("")
+    print("  Mandale una foto de esta ventana a Carlos y lo revisamos.")
+    print("")
     sys.exit(1)
 
 
 def claude_config_path() -> Path:
     sysname = platform.system()
     if sysname == "Darwin":
-        return Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+        return (Path.home() / "Library" / "Application Support" / "Claude"
+                / "claude_desktop_config.json")
     if sysname == "Windows":
         import os
-        return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "Claude" / "claude_desktop_config.json"
+        appdata = os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "Claude" / "claude_desktop_config.json"
     return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
 
 
 def main() -> None:
-    print("Archie beta installer")
-    print("=" * 40)
-
     if not SERVER_DIR.joinpath("pyproject.toml").exists():
-        fail(f"server source not found at {SERVER_DIR} — run this from the unzipped beta folder")
+        fail("No encuentro los archivos de Archie junto a este instalador."
+             "\n  Suele pasar cuando se abre el instalador DENTRO del zip."
+             "\n  Descomprime la carpeta primero y vuelve a intentarlo.")
 
-    uv = shutil.which("uv")
-    if not uv:
-        fail("`uv` is not installed. Install it first:\n"
-             "    macOS:   curl -LsSf https://astral.sh/uv/install.sh | sh\n"
-             "    Windows: powershell -c \"irm https://astral.sh/uv/install.ps1 | iex\"\n"
-             "then re-run this installer.")
-    print(f"[ok] uv found: {uv}")
+    if not shutil.which("uv"):
+        fail("No se instalo el motor interno."
+             "\n  Cierra esta ventana y vuelve a abrir el instalador.")
 
     home = Path.home() / "Archie"
     home.mkdir(exist_ok=True)
     cfg_file = home / "config.json"
     if not cfg_file.exists():
-        cfg_file.write_text(json.dumps({
-            "port": 9876, "host": "127.0.0.1", "autostart": True,
-            "dev_mode": False, "log_dir": None,
-            "autosnapshot": True, "max_versions": 20,
-        }, indent=2), encoding="utf-8")
-        print(f"[ok] created {cfg_file}")
+        if not DRY:
+            cfg_file.write_text(json.dumps({
+                "port": 9876, "host": "127.0.0.1", "autostart": True,
+                "dev_mode": False, "log_dir": None,
+                "autosnapshot": True, "max_versions": 20,
+            }, indent=2), encoding="utf-8")
+        print("  Preferencias creadas." + ("  [prueba]" if DRY else ""))
     else:
-        print(f"[ok] kept existing {cfg_file}")
+        print("  Preferencias anteriores conservadas.")
 
     cc = claude_config_path()
-    cc.parent.mkdir(parents=True, exist_ok=True)
+    if not DRY:
+        cc.parent.mkdir(parents=True, exist_ok=True)
     config = {}
     if cc.exists():
         backup = cc.with_suffix(f".backup-{datetime.now():%Y%m%d-%H%M%S}.json")
-        shutil.copy2(cc, backup)
-        print(f"[ok] backed up Claude config -> {backup.name}")
+        if not DRY:
+            shutil.copy2(cc, backup)
+        print("  Respaldo de tu configuracion de Claude guardado."
+              + ("  [prueba]" if DRY else ""))
         try:
             config = json.loads(cc.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
-            fail(f"{cc} is not valid JSON — fix or delete it, then re-run")
+            fail("La configuracion de Claude Desktop esta danada."
+                 f"\n  Archivo: {cc}")
     config.setdefault("mcpServers", {})["archie"] = {
         "command": "uv",
         "args": ["run", "--project", str(SERVER_DIR), "archie-mcp"],
     }
-    cc.write_text(json.dumps(config, indent=2), encoding="utf-8")
-    print(f"[ok] registered 'archie' in {cc}")
+    if not DRY:
+        cc.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    print("  Archie quedo conectado con Claude." + ("  [prueba]" if DRY else ""))
+    if DRY:
+        print("")
+        print("  MODO PRUEBA: no se escribio nada. Se habria registrado:")
+        print("    " + json.dumps(config["mcpServers"]["archie"]))
 
     rbz = sorted(HERE.parent.glob("archie_sketchup_v*.rbz"))
-    print("\nDone! Two manual steps remain:")
-    print("  1. SketchUp -> Window -> Extension Manager -> Install Extension ->")
-    print(f"     {rbz[-1] if rbz else 'archie_sketchup_v*.rbz (in this folder)'}")
-    print("     (if blocked: Window -> Preferences -> Extensions -> policy 'Unrestricted')")
-    print("     Then RESTART SketchUp — the Archie server starts automatically.")
-    print("  2. FULLY quit Claude Desktop (system tray/menu bar -> Quit) and reopen.")
-    print("\nTest: open a saved .skp in SketchUp, then ask Claude:")
-    print('     "Run health_check on Archie"')
+    nombre = rbz[-1].name if rbz else "archie_sketchup_....rbz"
+    mac = platform.system() == "Darwin"
+
+    print("")
+    print("  ===================================================")
+    print("   LISTO. Faltan 2 pasos que tienes que hacer tu.")
+    print("  ===================================================")
+    print("")
+    print("  PASO 1 - Meter Archie dentro de SketchUp")
+    print("")
+    print("    Abre SketchUp y ve al menu de arriba:")
+    print("")
+    print("        Window  ->  Extension Manager")
+    print("")
+    print("    Abajo a la izquierda hay un boton azul:")
+    print("")
+    print("        Install Extension")
+    print("")
+    print("    Te va a pedir un archivo. Elige este, que esta")
+    print("    en esta misma carpeta:")
+    print("")
+    print("        " + nombre)
+    print("")
+    print("    Si SketchUp lo rechaza por no estar firmado, ve a:")
+    print("")
+    print("        Window -> Preferences -> Extensions")
+    print("")
+    print("    y cambia la politica a  Unrestricted.  Luego")
+    print("    vuelve a instalarlo.")
+    print("")
+    print("    (Los menus de SketchUp estan en ingles aunque")
+    print("     tengas el sistema en espanol.)")
+    print("")
+    print("    Al terminar: cierra SketchUp y abrelo otra vez.")
+    print("")
+    print("  PASO 2 - Reiniciar Claude POR COMPLETO")
+    print("")
+    print("    Cerrar la ventana no basta. Busca el icono de Claude")
+    if mac:
+        print("    arriba a la derecha, en la barra de menus,")
+    else:
+        print("    abajo a la derecha, junto al reloj,")
+    print("    dale clic y elige  Quit  (Salir).")
+    print("")
+    print("    Vuelve a abrir Claude.")
+    print("")
+    print("  ===================================================")
+    print("   PARA PROBAR QUE FUNCIONA")
+    print("  ===================================================")
+    print("")
+    print("    1. Abre en SketchUp un modelo TUYO que ya hayas")
+    print("       guardado (mejor una copia).")
+    print("")
+    print("    2. En Claude, escribe tal cual:")
+    print("")
+    print("         Estudia el modelo que tengo abierto en SketchUp")
+    print("")
+    print("    3. Debe contestarte con los niveles y los cuartos")
+    print("       que encontro. De ahi en adelante, preguntale")
+    print("       lo que quieras sobre tu proyecto.")
+    print("")
 
 
 if __name__ == "__main__":
