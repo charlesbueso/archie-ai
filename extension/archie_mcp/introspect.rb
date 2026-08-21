@@ -5,6 +5,7 @@
 # wall solids): DOOR <=> sill<=0.10m above FFL AND head>=1.95m; WINDOW <=>
 # sill>0.15m; anything between is reported AMBIGUOUS rather than guessed.
 require_relative 'util'
+require_relative 'versioning'
 
 module Archie
   module Introspect
@@ -24,6 +25,34 @@ module Archie
     # holes found inside it are furniture detail, not architecture (BUG-14:
     # a 2cm chandelier part was being reported as a WINDOW).
     HOST_MIN_SPAN = 1.0
+
+    # BUG-21: a door cut down to the floor is NOT an inner loop. Its opening is
+    # a NOTCH in the face's outer boundary, so an inner-loop-only scan misses
+    # every door modelled that way — on the test house it found 2 doors in a
+    # whole dwelling, and create_opening could not even verify the doors it had
+    # just cut itself (sill=0, the tool's own default, always rolled back).
+    NOTCH_TOL   = 0.02 # m, rectilinear snapping tolerance
+    NOTCH_MIN_W = 0.3  # m, narrower than this is a modelling artefact
+    NOTCH_MIN_H = 0.3  # m
+    NOTCH_MAX_FRAC = 0.9 # a notch spanning the whole face is the wall outline
+
+    # BUG-22: real models do not always build floors as separate thin
+    # containers. On the test house the three actual floor plates are faces
+    # inside larger shells, so the slab-container scan found NONE of them and
+    # every storey level was wrong — which then fed a wrong datum into every
+    # sill measurement and misclassified 18 full-height glazing panels as
+    # high-level windows.
+    FLOOR_TOL           = 0.05 # m, histogram bucket for wall bases
+    LEVEL_CLUSTER       = 0.15 # m, wall bases within this are one floor
+    FLOOR_MIN_WALL_RUN  = 3.0  # m of wall standing on a level before it counts
+
+    # No door leaf is narrower than this, so a floor-level slot below it is a
+    # full-height glazing panel rather than a door.
+    DOOR_MIN_WIDTH = 0.7
+    # An opening this close to its host's full width means the host is a
+    # glazing frame, not a wall — panelised curtain walling, where every light
+    # is its own little container.
+    FRAME_FILL_FRAC = 0.7
 
     def self.slabs(model, conts = nil)
       conts ||= Util.containers(model)
@@ -55,6 +84,12 @@ module Archie
           'pid' => c[:pid], 'path' => c[:path],
           'z_bottom' => bb[:min][2], 'z_top' => bb[:max][2],
           'thickness' => Util.r(dz), 'footprint' => [dx, dy],
+          # Plan EXTENT, not just plan size. Survey needs to know where a slab
+          # is, not only how big it is — "does this slab project past the
+          # storey above it" is the difference between a floor and a balcony,
+          # and it cannot be answered from [dx, dy] alone.
+          'x_min' => bb[:min][0], 'y_min' => bb[:min][1],
+          'x_max' => bb[:max][0], 'y_max' => bb[:max][1],
           'area_m2' => Util.r(dx * dy, 1),
           'shared' => c[:shared],
           'editable' => editable,
@@ -65,18 +100,230 @@ module Archie
       out.sort_by { |s| s['z_bottom'] }
     end
 
-    # Candidate finished-floor levels = EVERY plausible slab top, plus the
-    # ground plane 0.0. ffl_for() picks the highest candidate at-or-below an
-    # opening, so extra candidates are harmless — whereas area-dominance
-    # filtering proved actively wrong on a real model, where a 606 m2 terrain
-    # slab and 365 m2 material sample boards out-dominated the actual house
-    # slabs and every door misclassified as WINDOW.
-    def self.storeys(slab_list)
+    # Horizontal surface modelled as LOOSE FACES at the model root.
+    #
+    # `slabs` walks containers only, so on a model that keeps its floors and
+    # terrain as loose geometry it finds almost nothing: modern-house.skp has
+    # 1665 m2 of terrain and both floor plates at the root, and the slab
+    # inventory saw none of it. Everything downstream then fails silently —
+    # no site, no outdoor areas, so "el jardín trasero" can never resolve.
+    #
+    # Faces are grouped by height rather than by connectivity: a terrace and
+    # the floor it continues from are the same plane to an architect, and
+    # connectivity would split them at every material change.
+    SURF_TOL      = 0.05 # m, height bucket
+    SURF_MIN_AREA = 4.0  # m2
+
+    def self.loose_surfaces(model)
+      buckets = {}
+      model.entities.grep(Sketchup::Face).each do |f|
+        next if f.normal.z.abs < 0.8 # not horizontal
+        pts = f.vertices.map(&:position)
+        z = Util.to_m(pts.map(&:z).min)
+        key = Util.r((z / SURF_TOL).round * SURF_TOL, 2)
+        b = (buckets[key] ||= { area: 0.0, xs: [], ys: [], n: 0, pid: nil, best: 0.0 })
+        a = Util.to_m2(f.area)
+        b[:area] += a
+        b[:n] += 1
+        if a > b[:best]
+          b[:best] = a
+          b[:pid] = f.persistent_id # a handle for the largest face in the plane
+        end
+        pts.each do |p|
+          b[:xs] << Util.to_m(p.x)
+          b[:ys] << Util.to_m(p.y)
+        end
+      end
+
+      raw = buckets.map do |z, b|
+        next if b[:area] < SURF_MIN_AREA
+        { 'z' => z, 'area_m2' => Util.r(b[:area], 1), 'faces' => b[:n],
+          'pid' => b[:pid],
+          'x_min' => Util.r(b[:xs].min, 2), 'x_max' => Util.r(b[:xs].max, 2),
+          'y_min' => Util.r(b[:ys].min, 2), 'y_max' => Util.r(b[:ys].max, 2),
+          'loose' => true }
+      end.compact.sort_by { |s| s['z'] }
+
+      pair_faces(merge_bands(raw))
+    end
+
+    # Height buckets are 5cm, but a roof with a small step or a fascia lands in
+    # four of them and reads as four roofs. Planes within BAND_DZ that overlap
+    # in plan are one surface.
+    BAND_DZ  = 0.25
+    # A slab has a top face and a bottom face, and they are the same slab. Left
+    # apart, the terrain showed up twice at identical area - once at z=0.00 and
+    # once at z=1.55 - which is confusing on its own and doubles the site.
+    # Generous enough for a thick ground podium (the test model's is 1.55m),
+    # but it MUST stay below a storey height: at 3.0 the first-floor plate and
+    # the roof directly above it were congruent and exactly 3.0 apart, so they
+    # fused into one imaginary 3m slab and the floor vanished from the survey.
+    PAIR_DZ  = 1.8
+    PAIR_TOL = 0.6
+
+    def self.plan_overlap?(a, b)
+      a['x_min'] <= b['x_max'] && b['x_min'] <= a['x_max'] &&
+        a['y_min'] <= b['y_max'] && b['y_min'] <= a['y_max']
+    end
+
+    def self.congruent?(a, b)
+      %w[x_min x_max y_min y_max].all? { |k| (a[k] - b[k]).abs <= PAIR_TOL }
+    end
+
+    def self.fuse(a, b)
+      big, small = a['area_m2'] >= b['area_m2'] ? [a, b] : [b, a]
+      big.merge(
+        'area_m2' => Util.r(a['area_m2'] + b['area_m2'], 1),
+        'faces' => a['faces'] + b['faces'],
+        'x_min' => [a['x_min'], b['x_min']].min, 'x_max' => [a['x_max'], b['x_max']].max,
+        'y_min' => [a['y_min'], b['y_min']].min, 'y_max' => [a['y_max'], b['y_max']].max,
+        'pid' => big['pid'], 'z' => big['z']
+      )
+    end
+
+    def self.merge_bands(list)
+      out = []
+      list.each do |s|
+        prev = out.last
+        if prev && (s['z'] - prev['z']).abs <= BAND_DZ && plan_overlap?(prev, s)
+          out[-1] = fuse(prev, s)
+        else
+          out << s
+        end
+      end
+      out
+    end
+
+    # Match each plane with the congruent one below it: that is its underside.
+    # The surface keeps BOTH heights so coverage can credit both faces.
+    def self.pair_faces(list)
+      used = {}
+      out = []
+      list.each_with_index do |s, i|
+        next if used[i]
+        j = ((i + 1)...list.length).find do |k|
+          !used[k] && (list[k]['z'] - s['z']).abs <= PAIR_DZ && congruent?(s, list[k])
+        end
+        if j
+          used[j] = true
+          t = list[j]
+          top, bot = t['z'] > s['z'] ? [t, s] : [s, t]
+          out << top.merge(
+            'z_bottom' => bot['z'],
+            'thickness' => Util.r(top['z'] - bot['z'], 2),
+            'area_m2' => [top['area_m2'], bot['area_m2']].max,
+            'faces' => top['faces'] + bot['faces']
+          )
+        else
+          out << s
+        end
+      end
+      out.sort_by { |x| x['z'] }
+    end
+
+    # Floor levels inferred from WHERE THE WALLS STAND (BUG-22).
+    #
+    # A wall's base is its finished floor, so this is both the architecturally
+    # correct signal and the cheapest one — bounding boxes only, no face
+    # iteration. Two other approaches were tried on the test house and both
+    # failed: slab-shaped containers found none of the three real floor plates
+    # (they are faces inside larger shells), and a horizontal-face-area
+    # histogram was swamped by a 1665 m2 terrain plane that then absorbed the
+    # floor 0.4m above it.
+    #
+    # These are CANDIDATES, not a verdict: ffl_for still takes the highest one
+    # at-or-below the opening, so an extra low level can never capture an
+    # opening above it.
+    # Same derivation, but keeping HOW MUCH wall stands on each level. Survey
+    # needs the strength, not just the height: a level carrying 4m of wall run
+    # where the one below carries 90m is a parapet or a roof terrace, not a
+    # storey people live on, and that distinction is what lets "la azotea"
+    # resolve to the right place.
+    def self.floor_levels_detail(model, conts = nil)
+      conts ||= Util.containers(model)
+      hits = Hash.new(0.0)
+      conts.each do |c|
+        next if c[:root]
+        bb = Util.world_bbox(c[:entity], c[:transform])
+        dx, dy, dz = bb[:size]
+        next unless dz >= 1.8 && dz <= 6.0          # a storey's worth of height
+        next unless [dx, dy].min <= 0.6             # thin in plan
+        run = [dx, dy].max
+        next unless run >= 0.6
+        hits[(bb[:min][2] / FLOOR_TOL).round * FLOOR_TOL] += run
+      end
+
+      # Walls modelled as loose faces at the model root count too. On
+      # modern-house.skp the containers carry 27m of wall run while the root
+      # faces carry 97m — a container-only scan sees a third of the building
+      # and would find NO levels at all in a fully face-modelled house. Same
+      # blind spot v0.4.1 fixed for openings, still open for levels.
+      if model
+        model.entities.grep(Sketchup::Face).each do |f|
+          next if f.normal.z.abs > 0.35
+          xs = []; ys = []; zs = []
+          f.vertices.each do |v|
+            p = v.position
+            xs << Util.to_m(p.x); ys << Util.to_m(p.y); zs << Util.to_m(p.z)
+          end
+          dz = zs.max - zs.min
+          next unless dz >= 1.8 && dz <= 6.0
+          run = Math.sqrt(((xs.max - xs.min)**2) + ((ys.max - ys.min)**2))
+          next if run < 0.6
+          hits[(zs.min / FLOOR_TOL).round * FLOOR_TOL] += run
+        end
+      end
+      # Peak-first clustering: claim the strongest level, absorb its
+      # neighbours, repeat. Chained merging was tried and let one sloped
+      # terrain swallow every floor within a stride of it.
+      levels = []
+      until hits.empty?
+        z, = hits.max_by { |_, v| v }
+        near = hits.select { |k, _| (k - z).abs <= LEVEL_CLUSTER }
+        total = near.values.sum
+        centre = near.map { |k, v| k * v }.sum / total
+        levels << { z: Util.r(centre), run: Util.r(total, 1) } if total >= FLOOR_MIN_WALL_RUN
+        near.each_key { |k| hits.delete(k) }
+      end
+      levels.sort_by { |l| l[:z] }
+    end
+
+    def self.floor_levels(model, conts = nil)
+      floor_levels_detail(model, conts).map { |l| l[:z] }
+    end
+
+    # Candidate finished-floor levels = every plausible slab top, every level
+    # with real floor area on it, plus the ground plane 0.0. ffl_for() picks
+    # the highest candidate at-or-below an opening, so extra candidates are
+    # harmless while missing ones are not.
+    def self.storeys(slab_list, model = nil, conts = nil)
       tops = slab_list.reject { |s| s['anomalies'].include?('zero_thickness') }
                       .map { |s| s['z_top'] } + [0.0]
+      tops += floor_levels(model, conts) if model
       ffls = []
-      tops.sort.each { |z| ffls << z if ffls.empty? || (z - ffls.last).abs > 0.05 }
+      tops.sort.each { |z| ffls << z if ffls.empty? || (z - ffls.last).abs > FLOOR_TOL }
       ffls.each_with_index.map { |z, i| { 'name' => "N#{i}", 'ffl_z' => Util.r(z) } }
+    end
+
+    # The finished-floor candidate list every opening tool must share. Kept in
+    # one place so list_openings, resize_opening and create_opening can never
+    # again measure the same sill against different datums.
+    #
+    # Cached on Versioning.seq, which the model observer bumps on every
+    # transaction — the user's own SketchUp edits included. Deriving levels
+    # costs a full container walk, and create_opening needs them again for its
+    # verification pass INSIDE the undo operation, so recomputing per call put
+    # seconds on every edit.
+    @ffl_cache = nil unless defined?(@ffl_cache)
+
+    def self.ffl_candidates(model, conts = nil)
+      key = [model.guid, Versioning.seq]
+      cached = @ffl_cache
+      return cached[1] if cached && cached[0] == key
+      conts ||= Util.containers(model)
+      out = storeys(slabs(model, conts), model, conts).map { |s| s['ffl_z'] }
+      @ffl_cache = [key, out]
+      out
     end
 
     def self.get_model_info(params)
@@ -91,7 +338,12 @@ module Archie
         'definitions' => model.definitions.count,
         'layers' => model.layers.count,
         'slabs' => slab_list,
-        'storeys' => storeys(slab_list)
+        'storeys' => storeys(slab_list, model, conts),
+        # Levels carrying real floor area, whether or not anything there is
+        # modelled as a slab container. When these disagree with `slabs`, the
+        # building has floors this model does not express as separate objects —
+        # say so rather than quietly reporting a short slab inventory.
+        'floor_levels' => floor_levels(model, conts)
       }
       anomalous = slab_list.reject { |s| s['anomalies'].empty? }
       info['slab_anomalies'] = anomalous.length unless anomalous.empty?
@@ -118,18 +370,69 @@ module Archie
     # clustering on |in-plane centre delta| < 0.15m merges reveals without
     # merging leaves. Validated against CASA_CUMBRES (test/CASA_CUMBRES_KB.md).
 
+    # Openings that run to the floor (doors, cased openings, sliding units)
+    # leave a rectangular bite in the face's OUTER loop instead of a hole.
+    # Detect that shape directly: a horizontal head segment whose two jambs
+    # both drop straight to the face's own base.
+    def self.notches_of_loop(lp, cont, axis)
+      pts = lp.vertices.map do |v|
+        p = v.position.transform(cont[:transform])
+        h = axis == 'x' ? Util.to_m(p.x) : Util.to_m(p.y)
+        n = axis == 'x' ? Util.to_m(p.y) : Util.to_m(p.x)
+        [h, Util.to_m(p.z), n]
+      end
+      zbase = pts.map { |q| q[1] }.min
+      hs = pts.map { |q| q[0] }
+      face_w = hs.max - hs.min
+      out = []
+      len = pts.length
+      len.times do |i|
+        a = pts[i]
+        b = pts[(i + 1) % len]
+        prev = pts[(i - 1 + len) % len]
+        nxt  = pts[(i + 2) % len]
+        next unless (a[1] - b[1]).abs < NOTCH_TOL          # head is horizontal
+        zh = (a[1] + b[1]) / 2.0
+        next if zh - zbase < NOTCH_MIN_H                   # and above the base
+        # both jambs descend to the base, straight down from the head's ends
+        next unless (prev[1] - zbase).abs < NOTCH_TOL && (nxt[1] - zbase).abs < NOTCH_TOL
+        next unless (prev[0] - a[0]).abs < NOTCH_TOL && (nxt[0] - b[0]).abs < NOTCH_TOL
+        h0, h1 = [a[0], b[0]].minmax
+        w = h1 - h0
+        next if w < NOTCH_MIN_W
+        next if face_w.positive? && w > face_w * NOTCH_MAX_FRAC
+        n0, n1 = [a[2], b[2]].minmax
+        out << {
+          axis: axis, w: w, h: zh - zbase, h0: h0, h1: h1,
+          z0: zbase, z1: zh, n0: n0, n1: n1,
+          cx: axis == 'x' ? (h0 + h1) / 2.0 : a[2],
+          cy: axis == 'x' ? a[2] : (h0 + h1) / 2.0,
+          cz: (zbase + zh) / 2.0, nv: 4, notch: true
+        }
+      end
+      out
+    end
+
     def self.loops_of_container(cont)
       loops = []
       Util.ents_of(cont).grep(Sketchup::Face).each do |f|
-        next if f.loops.length < 2
+        # Orientation first: it is one vector op and it discards most of the
+        # model, whereas counting loop vertices allocates. Doing it the other
+        # way round timed the whole sweep out on a 6275-container house.
         n = f.normal.transform(cont[:transform])
         next if n.z.abs > 0.7 # horizontal face -> slab hole, not a wall opening
         axis = nil
         axis = 'y' if n.x.abs > 0.7 # wall faces east/west -> in-plane horizontal is Y
         axis = 'x' if n.y.abs > 0.7
         next unless axis
+        # A plain rectangle carries no opening: a hole needs a second loop, a
+        # floor-level notch needs at least 6 vertices on the outer one.
+        next if f.loops.length < 2 && f.outer_loop.vertices.length < 6
         f.loops.each do |lp|
-          next if lp.outer?
+          if lp.outer?
+            loops.concat(notches_of_loop(lp, cont, axis)) if lp.vertices.length >= 6
+            next
+          end
           xs = []; ys = []; zs = []
           lp.vertices.each do |v|
             p = v.position.transform(cont[:transform])
@@ -188,10 +491,32 @@ module Archie
       clusters
     end
 
-    def self.classify(sill, head)
-      return 'DOOR'   if sill <= 0.10 && head >= 1.95
-      return 'WINDOW' if sill > 0.15
-      'AMBIGUOUS'
+    # Returns [kind, why]. `why` is only set when the honest answer is
+    # AMBIGUOUS, so the architect can see WHAT could not be decided instead of
+    # a bare label.
+    #
+    # Sill+head alone cannot separate a door from full-height glazing, and
+    # guessing DOOR turned a glazed facade into 21 doors on the test house.
+    # Two extra signals settle most cases:
+    #   width      — no door leaf is narrower than DOOR_MIN_WIDTH
+    #   fills_host — if the opening is nearly as wide as the thing it sits in,
+    #                that host is a glazing frame, not a wall with a door in it
+    def self.classify(sill, head, width = nil, fills_host = false)
+      if sill <= 0.10 && head >= 1.95
+        if width && width < DOOR_MIN_WIDTH
+          return ['AMBIGUOUS', "runs to the floor but is only #{Util.r(width, 2)}m wide — " \
+                               'too narrow to walk through, so probably a fixed full-height light']
+        end
+        if fills_host
+          return ['AMBIGUOUS', 'runs to the floor but nearly fills its host container, so the ' \
+                               'host is a glazing frame rather than a wall — could be a glazed ' \
+                               'door or a fixed light']
+        end
+        return ['DOOR', nil]
+      end
+      return ['WINDOW', nil] if sill > 0.15
+      ['AMBIGUOUS', "sill #{Util.r(sill, 2)}m is between the door band (<=0.10m) and the " \
+                    'window band (>0.15m)']
     end
 
     def self.ffl_for(sill_z, ffls)
@@ -212,18 +537,48 @@ module Archie
       # the root pseudo-container is the whole model, so the furniture-size
       # heuristic cannot apply to it
       likely_furniture = !cont[:root] && host_span < HOST_MIN_SPAN
+
+      # BUG-22: the wall an opening sits in STANDS ON its floor, so the host's
+      # own base is the most reliable finished-floor datum available — better
+      # than any global level list, and the very same datum create_opening
+      # already uses for `sill`. Before this, list_openings and create_opening
+      # disagreed by a whole storey about the same hole.
+      #
+      # Offered as one more CANDIDATE rather than an override: a container
+      # holding two floors' worth of wall has its base on the lower floor only,
+      # and there the global list supplies the upper level.
+      wall_like = !cont[:root] && host[:size][2] >= 1.8 && host[:size][2] <= 6.0
+      cands = wall_like ? (ffls + [host[:min][2]]) : ffls
+
       cluster_loops(loops_of_container(cont)).map do |cl|
         prim = cl[:primary]
-        ffl = ffl_for(prim[:z0], ffls)
+        ffl = ffl_for(prim[:z0], cands)
         sill = prim[:z0] - ffl
         head = prim[:z1] - ffl
-        kind = cl[:assembly] ? 'ASSEMBLY' : classify(sill, head)
+        host_w = host[:size][cl[:axis] == 'x' ? 0 : 1]
+        fills_host = host_w.positive? && prim[:w] > host_w * FRAME_FILL_FRAC
+        kind, why = if cl[:assembly]
+                      ['ASSEMBLY', nil]
+                    else
+                      classify(sill, head, prim[:w], fills_host)
+                    end
+        notch = cl[:loops].any? { |l| l[:notch] }
         depth = cl[:loops].map { |l| l[:n1] }.max - cl[:loops].map { |l| l[:n0] }.min
+        # Cutting a notch through a wall leaves the far side split into plain
+        # rectangles rather than a second notched face, so a notch cluster
+        # holds one loop and its depth reads 0. That is unmeasured, not thin —
+        # fall back to the host's own thickness instead of crying thin_host on
+        # a perfectly good door.
+        if notch && depth < 0.03
+          thin = host[:size][0..1].min
+          depth = thin if thin.positive?
+        end
         anomalies = []
         anomalies << 'negative_sill' if sill < -0.02      # BUG-15
         anomalies << 'thin_host' if depth < 0.03
-        { cluster: cl, kind: kind, sill: sill, head: head, ffl: ffl,
+        { cluster: cl, kind: kind, why: why, sill: sill, head: head, ffl: ffl,
           depth: depth, likely_furniture: likely_furniture, anomalies: anomalies,
+          runs_to_floor: notch,
           id: opening_id(cont, prim, cl), cont: cont }
       end
     end
@@ -244,8 +599,7 @@ module Archie
       offset = params.fetch('offset', 0).to_i
 
       conts = Util.containers(model)
-      slab_list = slabs(model, conts)
-      ffls = storeys(slab_list).map { |s| s['ffl_z'] }
+      ffls = ffl_candidates(model, conts)
 
       want_pid = params['container_pid']
       if want_pid && want_pid.to_i != 0
@@ -303,7 +657,11 @@ module Archie
           'shared' => o[:cont][:shared]
         }
         h['anomalies'] = o[:anomalies] unless o[:anomalies].empty?
+        h['why'] = o[:why] if o[:why]
         h['likely_furniture'] = true if o[:likely_furniture]
+        # Cut down to the wall base rather than punched through it — the shape
+        # doors and cased openings actually have.
+        h['runs_to_floor'] = true if o[:runs_to_floor]
         h
       end
       result
@@ -359,8 +717,7 @@ module Archie
       model = Sketchup.active_model
       sel = model.selection
       conts = Util.containers(model)
-      slab_list = slabs(model, conts)
-      ffls = storeys(slab_list).map { |s| s['ffl_z'] }
+      ffls = ffl_candidates(model, conts)
       want_openings = params.fetch('resolve_openings', true)
 
       items = []
@@ -446,6 +803,27 @@ module Archie
       zoom = params.fetch('zoom', true)
       view = model.active_view
 
+      # A room, a garden or a terrace is a REGION, not an entity — there is
+      # nothing to select, but flying the camera there is exactly as useful.
+      # Survey resolves those to a point; without this branch "show me the back
+      # garden" would have no answer at all.
+      if params['point'].is_a?(Array)
+        px, py, pz = params['point'].map(&:to_f)
+        eye = [px + 9.0, py - 9.0, pz + 7.0]
+        view.camera.set(
+          Geom::Point3d.new(Util.to_in(eye[0]), Util.to_in(eye[1]), Util.to_in(eye[2])),
+          Geom::Point3d.new(Util.to_in(px), Util.to_in(py), Util.to_in(pz)),
+          Geom::Vector3d.new(0, 0, 1)
+        )
+        model.selection.clear if select
+        view.refresh
+        return { 'located' => params.fetch('label', 'point'),
+                 'centre' => [Util.r(px), Util.r(py), Util.r(pz)],
+                 'selected' => false, 'zoomed' => true,
+                 'note' => 'this is an area, not an object, so nothing is selected — ' \
+                           'the camera is looking at the middle of it' }
+      end
+
       if opening_id && !opening_id.to_s.empty?
         cpid, centre = opening_id.to_s.split(':', 2)
         raise "bad opening_id #{opening_id.inspect} (want 'pid:x,y,z')" unless centre
@@ -457,8 +835,8 @@ module Archie
         # Look at the opening square-on from OUTSIDE the wall. The wall's
         # normal axis is whichever horizontal axis the opening does not run
         # along; "outside" is the side away from the container's centre.
-        slab_list = slabs(model)
-        ffls = storeys(slab_list).map { |s| s['ffl_z'] }
+        conts = Util.containers(model)
+        ffls = ffl_candidates(model, conts)
         near = openings_of(cont, ffls).min_by do |o|
           p = o[:cluster][:primary]
           (p[:cx] - cx)**2 + (p[:cy] - cy)**2 + (o[:cluster][:zc] - cz)**2

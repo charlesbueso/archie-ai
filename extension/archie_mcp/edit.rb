@@ -139,6 +139,29 @@ module Archie
       [fresh, report]
     end
 
+    # BUG-23: resolve a container for a PREVIEW without touching the model.
+    #
+    # editable_container calls make_unique, which is a real mutation. Calling it
+    # on a dry_run path meant asking for a preview silently de-instanced the
+    # geometry: one dry_run turned a 9-instance window definition into 8 + a new
+    # copy, and left the model modified. A preview must be inert.
+    def self.previewable_container(model, pid, auto_unique)
+      cont = Util.find_container(model, pid)
+      raise "container pid #{pid} not found in this model" unless cont
+      return [cont, nil] unless cont[:shared]
+      guard_editable(cont) unless auto_unique
+      inst = cont[:entity] ? cont[:entity].definition.count_instances : 1
+      [cont, {
+        'would_uniquify' => true,
+        'definition' => cont[:defn_name],
+        'instances_now' => inst,
+        'siblings_that_would_be_left_untouched' => [inst - 1, 0].max,
+        'note' => 'this is shared geometry. The real edit (dry_run: false) will ' \
+                  'make this instance independent first; the other copies keep ' \
+                  'their original form. Nothing has been changed by this preview.'
+      }]
+    end
+
     ANCHORS = %w[min center max].freeze
 
     # Move / scale / resize ANY container — the general-purpose tool for
@@ -252,8 +275,7 @@ module Archie
     # list_openings reported (BUG-05: these used to disagree because the two
     # call sites clustered with different minimum sizes).
     def self.find_opening(model, cont, cx, cy, cz)
-      slab_list = Introspect.slabs(model)
-      ffls = Introspect.storeys(slab_list).map { |s| s['ffl_z'] }
+      ffls = Introspect.ffl_candidates(model)
       found = Introspect.openings_of(cont, ffls)
       best = nil
       best_d = 1e9
@@ -408,7 +430,13 @@ module Archie
         raise "sill must be >= 0 (got #{sill}); it is measured up from the finished floor"
       end
 
-      cont, unique_report = editable_container(model, pid, params.fetch('auto_unique', true))
+      # BUG-23: a preview must not mutate. Only the real path may uniquify.
+      auto_unique = params.fetch('auto_unique', true)
+      cont, unique_report = if dry
+                              previewable_container(model, pid, auto_unique)
+                            else
+                              editable_container(model, pid, auto_unique)
+                            end
 
       target, all = find_opening(model, cont, cx, cy, cz)
       if target[:kind] == 'ASSEMBLY'
@@ -433,11 +461,15 @@ module Archie
         'vertices' => plan[:moves].length,
         'deltas' => plan[:deltas]
       }
-      base['made_unique'] = unique_report if unique_report
+      if unique_report
+        # On the dry path this is a forecast, not something that happened.
+        base[dry ? 'would_make_unique' : 'made_unique'] = unique_report
+      end
       rem = remedies_for(plan, width, height)
       base['remedies'] = rem unless rem.empty?
-      # BUG-20: dry_run now reports the clamped projection, not the raw request
-      return base.merge('dry_run' => true) if dry
+      # BUG-20: dry_run reports the clamped projection, not the raw request.
+      # BUG-23: and it leaves the model byte-for-byte untouched.
+      return base.merge('dry_run' => true, 'model_unchanged' => true) if dry
 
       if plan[:moves].empty?
         raise 'no vertices matched the opening region; geometry may have changed — ' \
@@ -501,8 +533,7 @@ module Archie
       cont, unique_report = editable_container(model, pids.first,
                                                params.fetch('auto_unique', true))
 
-      slab_list = Introspect.slabs(model)
-      ffls = Introspect.storeys(slab_list).map { |s| s['ffl_z'] }
+      ffls = Introspect.ffl_candidates(model)
       present = Introspect.openings_of(cont, ffls)
 
       # match by world position, not pid: make_unique re-issues pids but does
@@ -657,8 +688,7 @@ module Archie
     end
 
     def self.verify_resize(model, cont, target_centre, width, height)
-      slab_list = Introspect.slabs(model)
-      ffls = Introspect.storeys(slab_list).map { |s| s['ffl_z'] }
+      ffls = Introspect.ffl_candidates(model)
       found = Introspect.openings_of(cont, ffls)
       best = nil; best_d = 1e9
       found.each do |o|

@@ -40,6 +40,23 @@ def logged(fn):
     return wrapper
 
 
+def _target(params: dict, key: str, value, ref: str) -> None:
+    """Put whichever handle the caller gave us into the request.
+
+    `ref` (a survey name like VENT-N1-03) is resolved on the SketchUp side, at
+    the dispatch boundary, so every tool resolves names identically instead of
+    each one growing its own lookup — which is how two tools ended up
+    disagreeing about the same object in the first place.
+    """
+    if ref:
+        params["ref"] = ref
+    elif value:
+        params[key] = value
+    else:
+        raise ValueError(
+            f"pass {key} or ref (a survey name from find() / describe_building())")
+
+
 # --------------------------------------------------------------- system ----
 
 @mcp.tool()
@@ -69,6 +86,114 @@ def health_check() -> dict:
 
 
 # --------------------------------------------------------- introspection ---
+
+# ---------------------------------------------------------------- survey ---
+# The semantic layer. Everything below reads ONE derivation of what the
+# building is, stored inside the .skp, instead of each tool re-deriving floors
+# and classifications from raw geometry with its own thresholds — which is how
+# two tools ended up disagreeing about whether the same hole was a window.
+
+
+@mcp.tool()
+@logged
+def survey_model(force: bool = False, front_axis: str = "",
+                 write_names: bool = True) -> dict:
+    """Analyse the whole building ONCE and remember it. Run this first on any
+    model — describe_building, find, audit_model and every `ref` name depend
+    on it.
+
+    It works out the human storeys (Planta Baja / Nivel 1 / Azotea, not raw
+    z-heights), flood-fills each floor in plan to find ROOMS, decides which
+    walls are exterior, locates the garden and other outdoor areas, and gives
+    every element a stable name like VENT-N1-03 or BALC-PB-01 that you can
+    pass as `ref` to any other tool.
+
+    It writes those names into the model: groups SketchUp left unnamed get
+    the Archie name so the architect can find them in his own Outliner, while
+    any group he named himself is left untouched. `unname` reverses exactly
+    what Archie wrote. Pass write_names=false to store the survey without
+    touching names at all.
+
+    `front_axis` ('+X', '-X', '+Y', '-Y') is which way the house faces the
+    street. Archie proposes one from the main entrance; once the user
+    confirms it, pass it here and it is never re-guessed — it is what makes
+    'the back garden' and 'the front facade' mean anything.
+
+    Auto-snapshots first. Re-running is cheap: unchanged models return the
+    stored survey unless force=true."""
+    snap = versioning.auto_snapshot("survey_model")
+    params: dict = {"force": force, "write_names": write_names}
+    if front_axis:
+        params["front_axis"] = front_axis
+    result = bridge().send("survey_model", params, timeout=900)
+    if snap:
+        result["snapshot"] = snap
+    return result
+
+
+@mcp.tool()
+@logged
+def describe_building(include_rooms: bool = True) -> dict:
+    """The compact picture of the model: storeys, orientation, room list,
+    built area, outdoor areas, element counts, anomaly count.
+
+    Read this at the START of a session instead of dumping list_openings —
+    it is a few hundred tokens rather than ~180 verbose objects, and it is
+    phrased the way an architect talks. Needs survey_model to have run."""
+    return bridge().send("describe_building", {"include_rooms": include_rooms})
+
+
+@mcp.tool()
+@logged
+def find(query: str, limit: int = 5) -> dict:
+    """Find elements by DESCRIPTION, in Spanish or English: "el balcón de
+    atrás", "ventanas del primer piso", "la recámara principal", "back
+    garden".
+
+    Returns ranked candidates, each with the reason it matched — never a
+    silent single answer. When `ambiguous` is true, SHOW the top candidate
+    with locate(ref=...) and ask the user to confirm before editing anything.
+
+    Note it handles the Mexican "segundo piso" ambiguity explicitly (second
+    level counting the ground floor, or the one above?) by offering both and
+    telling you to ask. Accents are optional. Needs survey_model first."""
+    return bridge().send("find", {"query": query, "limit": limit})
+
+
+@mcp.tool()
+@logged
+def audit_model() -> dict:
+    """Read-only findings about the model itself: duplicate slabs stacked on
+    each other, degenerate geometry, openings with sills below floor level,
+    sealed spaces that should not be sealed.
+
+    Safe on any model — it changes nothing. This is often the most valuable
+    thing Archie can do on a first look at a real project: tell the architect
+    something true about his own file that he did not know."""
+    return bridge().send("audit_model")
+
+
+@mcp.tool()
+@logged
+def survey_state() -> dict:
+    """Whether this model has been surveyed, and whether the survey is still
+    current. `stale: true` means geometry changed since — re-run
+    survey_model before trusting names or room areas."""
+    return bridge().send("survey_state")
+
+
+@mcp.tool()
+@logged
+def unname() -> dict:
+    """Remove the Outliner names Archie assigned, and only those — any name
+    the architect wrote himself is left alone. The stored survey data is
+    kept."""
+    snap = versioning.auto_snapshot("unname")
+    result = bridge().send("unname", {})
+    if snap:
+        result["snapshot"] = snap
+    return result
+
 
 @mcp.tool()
 @logged
@@ -124,11 +249,15 @@ def get_selection() -> dict:
 
 @mcp.tool()
 @logged
-def locate(pid: int = 0, opening_id: str = "", select: bool = True,
-           zoom: bool = True) -> dict:
+def locate(ref: str = "", pid: int = 0, opening_id: str = "",
+           select: bool = True, zoom: bool = True) -> dict:
     """Point SketchUp's camera at an element and select it, so the user can
-    SEE which one you mean. Pass either a container `pid` or an `opening_id`
-    from list_openings.
+    SEE which one you mean.
+
+    `ref` is the easy way: a survey name from find() or describe_building()
+    (VENT-N1-03, BALC-PB-02, ESP-N1-04). It also accepts a raw opening_id or
+    pid, so one parameter covers everything. Rooms and gardens are areas
+    rather than objects — the camera flies there but nothing gets selected.
 
     Use this before editing anything the user described in words ("the window
     on the back wall"): locate it, ask them to confirm what is now on screen,
@@ -136,12 +265,14 @@ def locate(pid: int = 0, opening_id: str = "", select: bool = True,
     hunt by orbiting and clicking — which in testing took six attempts to
     find one window."""
     params: dict = {"select": select, "zoom": zoom}
-    if opening_id:
+    if ref:
+        params["ref"] = ref
+    elif opening_id:
         params["opening_id"] = opening_id
     elif pid:
         params["pid"] = pid
     else:
-        raise ValueError("pass either pid or opening_id")
+        raise ValueError("pass ref (a survey name), pid, or opening_id")
     return bridge().send("locate", params)
 
 
@@ -149,7 +280,7 @@ def locate(pid: int = 0, opening_id: str = "", select: bool = True,
 
 @mcp.tool()
 @logged
-def make_unique(pid: int, deep: bool = True) -> dict:
+def make_unique(pid: int = 0, deep: bool = True, ref: str = "") -> dict:
     """Make instanced geometry independently editable.
 
     Downloaded and library models are almost entirely component instances —
@@ -162,14 +293,16 @@ def make_unique(pid: int, deep: bool = True) -> dict:
     The edit tools call this automatically when needed, so reach for it
     directly only when the user wants to detach something up front. Tell the
     user afterwards how many sibling copies were left untouched."""
-    return bridge().send("make_unique", {"pid": pid, "deep": deep}, timeout=600)
+    params = {"deep": deep}
+    _target(params, "pid", pid, ref)
+    return bridge().send("make_unique", params, timeout=600)
 
 
 @mcp.tool()
 @logged
-def transform_component(pid: int, move: list = [], scale: list = [],
+def transform_component(pid: int = 0, move: list = [], scale: list = [],
                         set_size: list = [], anchor: str = "center",
-                        auto_unique: bool = True) -> dict:
+                        auto_unique: bool = True, ref: str = "") -> dict:
     """Move, scale or resize ANY container — the general-purpose editor for
     geometry that is neither an opening nor a slab: ledges, sills, parapets,
     furniture, massing blocks.
@@ -196,14 +329,15 @@ def transform_component(pid: int, move: list = [], scale: list = [],
         params["scale"] = scale
     if set_size:
         params["set_size"] = set_size
+    _target(params, "pid", pid, ref)
     return bridge().send("transform_component", params, timeout=600)
 
 
 @mcp.tool()
 @logged
-def resize_opening(opening_id: str, width: float, height: float,
+def resize_opening(width: float, height: float, opening_id: str = "",
                    sill: float = -1.0, dry_run: bool = False,
-                   auto_unique: bool = True) -> dict:
+                   auto_unique: bool = True, ref: str = "") -> dict:
     """Resize a door or window opening to width x height metres, keeping it
     centred on its current position. `opening_id` comes from list_openings.
     `sill` = bottom height above that storey's finished floor (pass -1 to
@@ -223,8 +357,9 @@ def resize_opening(opening_id: str, width: float, height: float,
     clamped numbers the real edit would produce. Always relay `achieved` and
     `verified`."""
     snap = versioning.auto_snapshot("resize_opening") if not dry_run else None
-    params = {"id": opening_id, "width": width, "height": height,
+    params = {"width": width, "height": height,
               "dry_run": dry_run, "auto_unique": auto_unique}
+    _target(params, "id", opening_id, ref)
     if sill is not None and sill >= 0:
         params["sill"] = sill
     result = bridge().send("resize_opening", params, timeout=600)
@@ -235,8 +370,37 @@ def resize_opening(opening_id: str, width: float, height: float,
 
 @mcp.tool()
 @logged
-def set_slab_thickness(slab_pid: int, thickness: float, datum: str = "top",
-                       auto_unique: bool = True) -> dict:
+def merge_openings(opening_ids: list = [], auto_unique: bool = True,
+                   refs: list = []) -> dict:
+    """Combine two or more adjacent openings in the SAME wall into one, by
+    cutting away the mullion strips between them. `opening_ids` come from
+    list_openings or get_selection.
+
+    This is the tool for "join these two windows into one long one" — and the
+    honest answer when a window cannot simply be widened because a mullion is
+    in the way. Openings must share a wall; merging across separate walls is
+    not possible.
+
+    Auto-snapshots first, verifies inside the undo operation, rolls back on
+    mismatch."""
+    snap = versioning.auto_snapshot("merge_openings")
+    params: dict = {"auto_unique": auto_unique}
+    if refs:
+        params["refs"] = refs
+    elif opening_ids:
+        params["opening_ids"] = opening_ids
+    else:
+        raise ValueError("pass refs (survey names) or opening_ids")
+    result = bridge().send("merge_openings", params, timeout=600)
+    if snap:
+        result["snapshot"] = snap
+    return result
+
+
+@mcp.tool()
+@logged
+def set_slab_thickness(thickness: float, slab_pid: int = 0, datum: str = "top",
+                       auto_unique: bool = True, ref: str = "") -> dict:
     """Change a slab (losa) to `thickness` metres. `slab_pid` comes from
     get_model_info's slabs list. datum='top' keeps the finished-floor level
     fixed and moves the soffit (almost always what an architect means —
@@ -249,10 +413,10 @@ def set_slab_thickness(slab_pid: int, thickness: float, datum: str = "top",
     they meant. Auto-snapshots first, verifies inside the undo operation and
     rolls back on mismatch."""
     snap = versioning.auto_snapshot("set_slab_thickness")
-    result = bridge().send("set_slab_thickness",
-                           {"pid": slab_pid, "thickness": thickness, "datum": datum,
-                            "auto_unique": auto_unique},
-                           timeout=600)
+    params = {"thickness": thickness, "datum": datum,
+              "auto_unique": auto_unique}
+    _target(params, "pid", slab_pid, ref)
+    result = bridge().send("set_slab_thickness", params, timeout=600)
     if snap:
         result["snapshot"] = snap
     return result

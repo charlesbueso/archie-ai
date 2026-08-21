@@ -22,6 +22,7 @@ module Archie
     @seq = 0 unless defined?(@seq) && @seq
     @observers = {} unless defined?(@observers) && @observers
     @app_hooked = false unless defined?(@app_hooked) && @app_hooked
+    @suppress = false unless defined?(@suppress)
 
     class EditCounter < Sketchup::ModelObserver
       def onTransactionCommit(_m); Archie::Versioning.bump!; end
@@ -36,7 +37,27 @@ module Archie
     end
 
     def self.bump!
+      return if @suppress
       @seq = seq + 1
+    end
+
+    # Run a write that must NOT count as a change to the model.
+    #
+    # Used for exactly one thing: recording, after a survey has committed,
+    # which edit_seq that survey describes. Without it the recording write
+    # bumps the counter itself and the brand-new survey reports itself stale
+    # the instant it is written.
+    #
+    # Deliberately NOT used for the survey's real writes. Those rename groups,
+    # which is a genuine model change, and suppressing the bump there would let
+    # a later snapshot dedup against a pre-survey state and lose the naming —
+    # the BUG-01 failure mode. Suppress the bookkeeping, never the edit.
+    def self.without_bump
+      prev = @suppress
+      @suppress = true
+      yield
+    ensure
+      @suppress = prev
     end
 
     def self.seq

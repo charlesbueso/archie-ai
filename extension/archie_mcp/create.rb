@@ -251,8 +251,7 @@ module Archie
           raise 'could not draw the opening outline on the wall face'
         end
 
-        slab_list = Introspect.slabs(model)
-        ffls = Introspect.storeys(slab_list).map { |s| s['ffl_z'] }
+        ffls = Introspect.ffl_candidates(model)
         fresh = Util.find_container(model, cont[:pid]) || cont
         made = Introspect.openings_of(fresh, ffls).min_by do |o|
           p = o[:cluster][:primary]

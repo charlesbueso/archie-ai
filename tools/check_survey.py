@@ -1,0 +1,196 @@
+"""Invariant checks for a survey, against whatever model SketchUp has open.
+
+    .venv/Scripts/python.exe tools/check_survey.py [--port 9876] [--quick]
+
+These assert properties that must hold for ANY building, so they need no
+labels and no ground truth — which means they can run on a beta user's own
+file the first time we ever see it, and on models we will never see at all.
+
+That matters because every real bug so far was found by a human noticing
+something wrong on screen, not by a test. A survey that is internally
+inconsistent is wrong regardless of what the building looks like, and these
+catch that class without anyone having to describe the building first.
+
+--quick skips the determinism check, which surveys the model twice.
+"""
+from __future__ import annotations
+
+import json
+import socket
+import sys
+
+sys.stdout.reconfigure(encoding="utf-8")
+
+PORT = 9876
+if "--port" in sys.argv:
+    PORT = int(sys.argv[sys.argv.index("--port") + 1])
+QUICK = "--quick" in sys.argv
+
+FAILS: list[str] = []
+_id = 0
+
+
+def call(method, params=None, timeout=900):
+    global _id
+    _id += 1
+    s = socket.create_connection(("127.0.0.1", PORT), timeout=timeout)
+    s.sendall((json.dumps({"id": _id, "method": method,
+                           "params": params or {}}) + "\n").encode("utf-8"))
+    s.settimeout(timeout)
+    line = s.makefile("r", encoding="utf-8").readline()
+    s.close()
+    r = json.loads(line)
+    if r.get("error"):
+        raise RuntimeError(r["error"]["message"])
+    return r["result"]
+
+
+def check(label, cond, detail=""):
+    print(f"[{'PASS' if cond else 'FAIL'}] {label} {detail}")
+    if not cond:
+        FAILS.append(label)
+
+
+def main():
+    print(f"model: {call('get_model_ref')['path']}\n")
+    print("== surveying ==")
+    brief = call("survey_model", {"write_names": False, "force": True})
+    levels = brief["levels"]
+    rooms = brief["rooms"]
+    elements = brief["elements"]
+    everything = elements + rooms
+    print(f"   {len(levels)} levels, {len(rooms)} rooms, {len(elements)} elements\n")
+
+    # --- identity ----------------------------------------------------------
+    # A slug is the handle every tool and every user sentence goes through. If
+    # two things share one, an edit lands on the wrong object.
+    slugs = [e["slug"] for e in everything]
+    dupes = {s for s in slugs if slugs.count(s) > 1}
+    check("every slug is unique", not dupes, f"-> dupes: {sorted(dupes)[:5]}")
+    check("no slug is empty", all(s and s.strip() for s in slugs))
+
+    bad_shape = [s for s in slugs if len(s.split("-")) != 3]
+    check("every slug is PREFIX-LEVEL-NN", not bad_shape, f"-> {bad_shape[:5]}")
+
+    level_ids = {lv["id"] for lv in levels}
+    orphan = [e["slug"] for e in everything if e.get("level") not in level_ids]
+    check("every element sits on a level that exists", not orphan, f"-> {orphan[:5]}")
+
+    # --- resolvability -----------------------------------------------------
+    # The promise of the naming system: any name Archie hands out comes back.
+    sample = everything[::max(1, len(everything) // 25)][:25]
+    unresolved = []
+    for e in sample:
+        try:
+            if not call("resolve", {"ref": e["slug"]})["found"]:
+                unresolved.append(e["slug"])
+        except RuntimeError as ex:
+            unresolved.append(f"{e['slug']}({ex})")
+    check(f"every issued name resolves ({len(sample)} sampled)",
+          not unresolved, f"-> {unresolved[:5]}")
+
+    # --- geometry sanity ---------------------------------------------------
+    # A detached platform 20m from the house was once reported as a balcony,
+    # and locate() flew the camera into empty site. Nothing Archie names should
+    # sit outside the model it came from.
+    mb = brief.get("model_bounds")
+    if mb:
+        lo, hi = mb["min"], mb["max"]
+        pad = 1.0
+        outside = []
+        for e in everything:
+            p = e.get("point")
+            if not p:
+                continue
+            if not (lo[0] - pad <= p[0] <= hi[0] + pad and
+                    lo[1] - pad <= p[1] <= hi[1] + pad):
+                outside.append((e["slug"], p))
+        check("no element lies outside the model bounds", not outside,
+              f"-> {outside[:3]}")
+
+    neg = [e["slug"] for e in everything
+           if e.get("area_m2") is not None and e["area_m2"] <= 0]
+    check("no room has zero or negative area", not neg, f"-> {neg[:5]}")
+
+    # Rooms are carved out of a level's footprint, so they cannot add up to
+    # more than it. If they do, the flood fill leaked or a wall was missed.
+    for lv in levels:
+        here = [r for r in rooms if r["level"] == lv["id"]]
+        if not here:
+            continue
+        total = sum(r["area_m2"] for r in here)
+        fp = brief.get("footprint")
+        if not fp:
+            continue
+        gross = (fp[2] - fp[0]) * (fp[3] - fp[1])
+        check(f"rooms on {lv['id']} fit inside the footprint",
+              total <= gross * 1.02,
+              f"-> {round(total, 1)} m2 of rooms vs {round(gross, 1)} m2 gross")
+
+    # An opening belongs to the storey it was filed under.
+    stray = []
+    ffl = {lv["id"]: lv["ffl"] for lv in levels}
+    for e in elements:
+        if e["kind"] not in ("WINDOW", "DOOR", "GLAZING", "ASSEMBLY", "AMBIGUOUS"):
+            continue
+        z, base = e.get("z"), ffl.get(e["level"])
+        if z is None or base is None:
+            continue
+        if not (base - 0.6 <= z <= base + 4.2):
+            stray.append((e["slug"], z, base))
+    check("every opening sits within its own storey", not stray, f"-> {stray[:3]}")
+
+    # --- levels ------------------------------------------------------------
+    zs = [lv["ffl"] for lv in levels]
+    check("levels are ordered by height", zs == sorted(zs), f"-> {zs}")
+    check("exactly one ground floor",
+          sum(1 for lv in levels if lv["id"] == "PB") == 1,
+          f"-> {[lv['id'] for lv in levels]}")
+
+    # --- coverage ----------------------------------------------------------
+    # Not a pass/fail on the number itself - a furniture library legitimately
+    # scores low. What must hold is that the accounting is self-consistent and
+    # that blind spots are NAMED rather than silently absent.
+    cov = brief.get("coverage") or {}
+    check("coverage is reported at all", bool(cov))
+    if cov:
+        tot = cov["horizontal_surface_m2"]
+        un = cov["horizontal_unaccounted_m2"]
+        check("unaccounted surface cannot exceed total surface", un <= tot + 0.1,
+              f"-> {un} of {tot}")
+        check("every unaccounted area is explained",
+              all(f.get("detail") for f in cov.get("findings", [])))
+        print(f"       coverage: {cov['horizontal_accounted_pct']}% of "
+              f"{tot} m2 horizontal surface accounted for")
+        if un > tot * 0.25:
+            print(f"       NOTE: {un} m2 unaccounted — Archie is blind to a large "
+                  f"part of this model. Not a test failure, but say so to the user.")
+
+    # --- determinism -------------------------------------------------------
+    # The same model must produce the same names twice. If it does not, every
+    # slug Archie ever handed out is a lie and nothing can be stored against
+    # them - this is the single most load-bearing property in the system.
+    if not QUICK:
+        print("\n== surveying again to check determinism ==")
+        b2 = call("survey_model", {"write_names": False, "force": True})
+        volatile = {"edit_seq", "coverage"}
+        a = {k: v for k, v in brief.items() if k not in volatile}
+        b = {k: v for k, v in b2.items() if k not in volatile}
+        same = json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+        check("two surveys of an unchanged model are identical", same)
+        if not same:
+            for key in a:
+                if json.dumps(a[key], sort_keys=True) != json.dumps(b.get(key), sort_keys=True):
+                    print(f"       differs: {key}")
+
+    print()
+    if FAILS:
+        print(f"FAILURES ({len(FAILS)}):")
+        for f in FAILS:
+            print("  -", f)
+        sys.exit(1)
+    print("ALL INVARIANTS HOLD")
+
+
+if __name__ == "__main__":
+    main()

@@ -12,6 +12,11 @@ module Archie
       meters.to_f / M_PER_IN
     end
 
+    # SketchUp reports face areas in square inches.
+    def self.to_m2(sq_inches)
+      sq_inches.to_f * M_PER_IN * M_PER_IN
+    end
+
     def self.r(v, d = 3)
       f = v.to_f
       (f * (10**d)).round / (10**d).to_f
