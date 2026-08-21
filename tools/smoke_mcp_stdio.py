@@ -95,8 +95,16 @@ async def main():
 
             mi = payload(await s.call_tool("get_model_info",
                                            {"include_top_level": False}))
-            check("get_model_info via MCP", mi.get("containers", 0) > 900,
-                  f"containers={mi.get('containers')}")
+            # Forma, no una cifra de un modelo concreto. La version anterior
+            # exigia containers > 900 -un numero de CASA CUMBRES- y fallaba en
+            # hill-house, que tiene 2 porque es todo caras sueltas: el dato
+            # correcto marcado como error. Una asercion atada a un modelo
+            # miente en cuanto se abre otro.
+            check("get_model_info via MCP",
+                  isinstance(mi.get("containers"), int) and "storeys" in mi,
+                  f"containers={mi.get('containers')} "
+                  f"storeys={len(mi.get('storeys', []))} "
+                  f"slabs={len(mi.get('slabs', []))}")
 
             ops = await s.call_tool("list_openings", {})
             data = json.loads(ops.content[0].text) if not ops.isError else []
