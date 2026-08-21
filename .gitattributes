@@ -1,0 +1,18 @@
+# Normalise line endings so a Windows dev and a Mac beta user do not produce
+# spurious whole-file diffs. Both halves of Archie are cross-platform: the
+# Ruby extension runs inside SketchUp on Windows and macOS alike.
+* text=auto eol=lf
+
+*.rb   text eol=lf
+*.py   text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.ps1  text eol=crlf
+
+# SketchUp models and packaged extensions are binary - never diff or convert.
+*.skp binary
+*.skb binary
+*.rbz binary
+*.mcpb binary
+*.png binary
