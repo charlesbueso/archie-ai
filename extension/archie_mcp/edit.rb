@@ -440,8 +440,52 @@ module Archie
 
       target, all = find_opening(model, cont, cx, cy, cz)
       if target[:kind] == 'ASSEMBLY'
-        raise 'this opening is a multi-light ASSEMBLY (a spanning recess around ' \
-              'several lights). Resize each light individually, not the assembly.'
+        # La doc de esta herramienta promete "WHEN IT DOESN'T FIT, DO NOT STOP
+        # THERE - present those options with their real numbers". El rechazo
+        # por conjunto se saltaba su propio contrato: salia por excepcion antes
+        # de calcular nada, y el consejo -"redimensiona cada hoja"- era
+        # irrealizable cuando ninguna hoja esta registrada por separado. El
+        # usuario quedaba sin ninguna accion posible.
+        prim = target[:cluster][:primary]
+        axis = target[:cluster][:axis]
+        lights = all.reject { |o| o.equal?(target) }.select do |o|
+          next false unless o[:cluster][:axis] == axis
+          op = o[:cluster][:primary]
+          hc = (op[:h0] + op[:h1]) / 2.0
+          hc > prim[:h0] && hc < prim[:h1] &&
+            (o[:cluster][:zc] - target[:cluster][:zc]).abs < 1.5
+        end.map do |o|
+          op = o[:cluster][:primary]
+          { 'id' => o[:id], 'kind' => o[:kind],
+            'width' => Util.r(op[:w], 2), 'height' => Util.r(op[:h], 2) }
+        end
+
+        rem = if lights.empty?
+                [{ 'action' => 'no_individually_editable_lights',
+                   'detail' => 'ninguna hoja de este conjunto esta registrada por ' \
+                               'separado, asi que no hay nada que redimensionar ' \
+                               'una por una. Tal como esta modelado, este vano no ' \
+                               'se puede cambiar con esta herramienta.' },
+                 { 'action' => 'rebuild_as_single_opening',
+                   'detail' => 'reconstruir el hueco como uno solo con create_wall ' \
+                               '+ create_opening, que si se verifican, y volver a ' \
+                               'colocar la carpinteria.' }]
+              else
+                [{ 'action' => 'resize_each_light', 'lights' => lights,
+                   'detail' => "#{lights.length} hoja(s) si aceptan resize_opening " \
+                               'de forma individual; usa sus ids.' }]
+              end
+        return {
+          'blocked' => true, 'verified' => false,
+          'reason' => 'multi_light_assembly',
+          'id' => target[:id],
+          'message' => 'este vano es un CONJUNTO de varias hojas (un hueco que ' \
+                       'las abarca a todas), no una abertura editable.',
+          'limits' => { 'assembly_width' => Util.r(prim[:w], 2),
+                        'assembly_height' => Util.r(prim[:h], 2),
+                        'lights_found' => lights.length },
+          'remedies' => rem
+        }
       end
       cl = target[:cluster]
       siblings = all.map { |o| o[:cluster] }
@@ -532,6 +576,30 @@ module Archie
       end
       cont, unique_report = editable_container(model, pids.first,
                                                params.fetch('auto_unique', true))
+
+      # Pre-chequeo, no post-mortem. Antes se intentaba la fusion, fallaba la
+      # verificacion y se revertia — correcto pero tardio, y el mensaje hedgeaba
+      # ("*may* not be a clean solid") sobre un dato que ya se conoce. Fusionar
+      # es cortar el material entre dos huecos; si el host son caras sueltas no
+      # hay material que cortar, y eso se sabe de antemano.
+      if cont[:root]
+        return {
+          'blocked' => true, 'verified' => false,
+          'reason' => 'host_is_loose_geometry', 'host_is_solid' => false,
+          'message' => 'estos vanos no estan alojados en un solido: el muro son ' \
+                       'caras sueltas en la raiz del modelo. Fusionar significa ' \
+                       'cortar el material entre los dos huecos, y aqui no hay ' \
+                       'material que cortar.',
+          'remedies' => [
+            { 'action' => 'rebuild_wall_as_solid',
+              'detail' => 'reconstruir ese pano con create_wall + create_opening, ' \
+                          'que si producen un solido verificable.' },
+            { 'action' => 'edit_in_sketchup',
+              'detail' => 'unir la carpinteria a mano en SketchUp; Archie no borra ' \
+                          'geometria arbitraria a proposito.' }
+          ]
+        }
+      end
 
       ffls = Introspect.ffl_candidates(model)
       present = Introspect.openings_of(cont, ffls)

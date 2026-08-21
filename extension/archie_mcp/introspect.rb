@@ -120,6 +120,26 @@ module Archie
           'anomalies' => anomalies
         }.tap { |h| h['not_editable_reason'] = reason if reason }
       end
+      # B5: en un modelo hecho de caras sueltas esta lista salia VACIA aunque
+      # el survey viera diez planos horizontales, y set_slab_thickness
+      # documenta que su pid sale justo de aqui: la herramienta quedaba
+      # inalcanzable sin decir por que. Se listan, marcadas como no editables
+      # -no hay contenedor cuyos vertices mover- y apuntando al survey, que
+      # si sabe que es cada una.
+      loose_surfaces(model).each do |sf|
+        next if sf['area_m2'].to_f < SLAB_MIN_AREA
+        out << {
+          'pid' => sf['pid'], 'path' => '(loose faces at model root)',
+          'z_bottom' => sf['z_bottom'] || sf['z'], 'z_top' => sf['z'],
+          'thickness' => sf['thickness'], 'area_m2' => sf['area_m2'],
+          'x_min' => sf['x_min'], 'y_min' => sf['y_min'],
+          'x_max' => sf['x_max'], 'y_max' => sf['y_max'],
+          'shared' => false, 'loose' => true, 'editable' => false,
+          'not_editable_reason' => 'loose_geometry',
+          'anomalies' => [],
+          'hint' => 'this plane is loose faces, not a group — set_slab_thickness '                     'cannot move its vertices. survey_model classifies it '                     '(floor / roof / deck / site) and gives it a name.'
+        }
+      end
       out.sort_by { |s| s['z_bottom'] }
     end
 
@@ -325,7 +345,13 @@ module Archie
       tops += floor_levels(model, conts) if model
       ffls = []
       tops.sort.each { |z| ffls << z if ffls.empty? || (z - ffls.last).abs > FLOOR_TOL }
-      ffls.each_with_index.map { |z, i| { 'name' => "N#{i}", 'ffl_z' => Util.r(z) } }
+      # Z, no N. Estos son ALTURAS CRUDAS detectadas, no plantas: en el modelo
+      # de ladera salian nueve (N0..N8) contra las tres plantas reales, y peor,
+      # "N1" valia z=0.0 aqui mientras en survey_model "N1" vale z=3.10. Dos
+      # herramientas del mismo servidor dando dos significados al mismo nombre
+      # es una trampa para quien las lee — persona o modelo. El vocabulario de
+      # plantas (PB / N1 / Azotea) es de survey_model y de nadie mas.
+      ffls.each_with_index.map { |z, i| { 'name' => "Z#{i}", 'ffl_z' => Util.r(z) } }
     end
 
     # The finished-floor candidate list every opening tool must share. Kept in

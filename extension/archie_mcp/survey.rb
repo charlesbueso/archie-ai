@@ -1474,11 +1474,40 @@ module Archie
         return { 'surveyed' => false,
                  'note' => 'no survey stored — call survey_model first' }
       end
-      { 'findings' => brief['anomalies'],
-        'count' => brief['anomalies'].length,
+      # B8: antes devolvia la lista de anomalias tal cual, con un `detail` que
+      # solo repetia el kind y el slug — no aportaba nada sobre survey_model, y
+      # perdia el `why` legible que el propio survey si tenia. Ahora agrupa por
+      # tipo, recupera la explicacion del elemento, y dice explicitamente
+      # "sin hallazgos" en las categorias que reviso y salieron limpias:
+      # callar una categoria se lee como que no se reviso.
+      by_slug = {}
+      (brief['elements'] + brief['rooms']).each { |e| by_slug[e['slug']] = e }
+
+      findings = brief['anomalies'].map do |a|
+        el = by_slug[a['slug']]
+        a.merge('why' => el && el['why'],
+                'kind_of_element' => el && el['kind'],
+                'level' => el && el['level'],
+                'size' => el && (el['area_m2'] || el['width_m'])).compact
+      end
+      groups = findings.group_by { |f| f['kind'] }
+                       .transform_values(&:length)
+
+      checked = { 'duplicate_slab' => 'losas duplicadas encimadas',
+                  'negative_sill' => 'antepechos por debajo del piso',
+                  'zero_thickness' => 'geometria degenerada',
+                  'thin_host' => 'huecos en un soporte muy delgado',
+                  'tiny_enclosed_space' => 'recintos sellados demasiado chicos' }
+      clean = checked.reject { |k, _| groups.key?(k) }.values
+
+      { 'findings' => findings,
+        'count' => findings.length,
+        'by_kind' => groups,
+        'checked_and_clean' => clean,
         'stale' => brief['edit_seq'] != Versioning.seq,
-        'note' => 'read-only. Each finding names the element; locate(ref:) will ' \
-                  'show it to the user.' }
+        'note' => 'solo lectura. Cada hallazgo nombra su elemento; locate(ref:) ' \
+                  'lo pone en pantalla. `checked_and_clean` son las categorias ' \
+                  'que se revisaron y salieron limpias.' }
     end
 
     # Remove exactly the names Archie wrote, and nothing the architect wrote.
