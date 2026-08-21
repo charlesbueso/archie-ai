@@ -674,13 +674,32 @@ module Archie
       entity.set_attribute(EDICT, 'survey_seq', Versioning.seq)
       extra.each { |k, v| entity.set_attribute(EDICT, k.to_s, v) }
       # Name only what SketchUp itself named. The architect's own naming is
-      # never touched, and what Archie wrote is flagged so unname can undo
+      # never touched, and what Archie wrote is recorded so unname can undo
       # exactly that and nothing else.
       return unless entity.respond_to?(:name)
       current = entity.name.to_s
-      return unless generic_name?(current)
+      # A name Archie wrote on an earlier survey is still Archie's to replace.
+      # Without this it looks exactly like an architect's name - "MURO-N1-02"
+      # is no more generic than "Muro fachada norte" - so a second survey
+      # handed ownership away and unname could then remove nothing at all.
+      ours = entity.get_attribute(EDICT, 'archie_name').to_s
+      mine = !ours.empty? && current == ours
+      unless generic_name?(current) || mine
+        # This name belongs to the architect. Clear any ownership flag left by
+        # an EARLIER survey, or unname will delete their name later: the flag
+        # was set when Archie legitimately named the element, the user renamed
+        # it afterwards, and nothing ever revoked the claim. Found live - the
+        # architect's "MURO FACHADA NORTE" survived the re-survey and was then
+        # wiped by unname.
+        entity.set_attribute(EDICT, 'named_by_archie', false)
+        entity.set_attribute(EDICT, 'archie_name', '')
+        return
+      end
       entity.name = slug
       entity.set_attribute(EDICT, 'named_by_archie', true)
+      # Record the exact string written, so removal can be conditional on the
+      # name still being that string rather than trusting a stale flag.
+      entity.set_attribute(EDICT, 'archie_name', slug)
     end
 
     def self.read_brief(model)
@@ -1371,8 +1390,15 @@ module Archie
           next if c[:root]
           e = c[:entity]
           next unless e.get_attribute(EDICT, 'named_by_archie')
+          # Belt and braces on top of the flag: only remove the EXACT string
+          # Archie wrote. If the name differs, someone renamed it since and
+          # that name is theirs to keep.
+          written = (e.get_attribute(EDICT, 'archie_name') ||
+                     e.get_attribute(EDICT, 'slug')).to_s
+          next if written.empty? || e.name.to_s != written
           e.name = ''
           e.set_attribute(EDICT, 'named_by_archie', false)
+          e.set_attribute(EDICT, 'archie_name', '')
           n += 1
         end
         model.commit_operation

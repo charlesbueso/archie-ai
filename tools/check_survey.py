@@ -12,6 +12,9 @@ inconsistent is wrong regardless of what the building looks like, and these
 catch that class without anyone having to describe the building first.
 
 --quick skips the determinism check, which surveys the model twice.
+--naming additionally exercises the naming cycle, which MUTATES the open model
+(it writes names, renames one element as a user would, and removes them again).
+Run it on a scratch model, never on a client file.
 """
 from __future__ import annotations
 
@@ -25,6 +28,7 @@ PORT = 9876
 if "--port" in sys.argv:
     PORT = int(sys.argv[sys.argv.index("--port") + 1])
 QUICK = "--quick" in sys.argv
+NAMING = "--naming" in sys.argv
 
 FAILS: list[str] = []
 _id = 0
@@ -49,6 +53,43 @@ def check(label, cond, detail=""):
     print(f"[{'PASS' if cond else 'FAIL'}] {label} {detail}")
     if not cond:
         FAILS.append(label)
+
+
+def _rb(code):
+    """Run Ruby in SketchUp. Only used by the opt-in --naming cycle, which
+    needs to rename an entity the way a user would."""
+    return call("eval_ruby", {"code": code})["result"]
+
+
+def _named_wall_pid():
+    return _rb('c = Archie::Util.containers(Sketchup.active_model).find { |x| '
+               '!x[:root] && x[:entity].get_attribute("archie", "named_by_archie") }; '
+               'c ? c[:pid].to_s : ""')
+
+
+def _set_name(pid, name):
+    return _rb(f'm = Sketchup.active_model; '
+               f'e = Archie::Util.find_container(m, {pid})[:entity]; '
+               f'm.start_operation("rename", true); e.name = {name!r}; '
+               f'm.commit_operation; e.name')
+
+
+def _get_name(pid):
+    return _rb(f'Archie::Util.find_container(Sketchup.active_model, {pid})'
+               f'[:entity].name.to_s')
+
+
+def _archie_named_count():
+    return int(_rb('Archie::Util.containers(Sketchup.active_model).count { |c| '
+                   r'!c[:root] && c[:entity].name.to_s =~ /\A(MURO|LOSA|VENT|VANO)-/ }'
+                   '.to_s'))
+
+
+def _first_wall_slug(brief):
+    for e in brief["elements"]:
+        if e["kind"].endswith("_WALL") and e.get("pid"):
+            return e["slug"]
+    return brief["elements"][0]["slug"]
 
 
 def main():
@@ -182,6 +223,35 @@ def main():
             for key in a:
                 if json.dumps(a[key], sort_keys=True) != json.dumps(b.get(key), sort_keys=True):
                     print(f"       differs: {key}")
+
+    # --- naming ownership (mutates; opt-in) --------------------------------
+    # The one path that writes into a client's file. The failure found live:
+    # Archie named an element, the architect renamed it afterwards, and the
+    # ownership flag from the first survey was never revoked - so `unname`
+    # deleted the architect's own name. Data loss on someone else's drawing.
+    if NAMING:
+        print()
+        print("== naming cycle (MUTATES the model) ==")
+        MINE = "MURO FACHADA NORTE (mio)"
+        try:
+            call("survey_model", {"write_names": True, "force": True})
+            pid = _named_wall_pid()
+            check("survey_model(write_names) renames unnamed groups", bool(pid),
+                  f"-> pid {pid}")
+            if pid:
+                _set_name(pid, MINE)
+                call("survey_model", {"write_names": True, "force": True})
+                check("a re-survey leaves the architect's name alone",
+                      MINE in _get_name(pid), f"-> {_get_name(pid)}")
+
+                removed = call("unname")["removed"]
+                check("unname does NOT delete a name the architect wrote",
+                      MINE in _get_name(pid), f"-> {_get_name(pid)}")
+                check("unname does remove the names Archie wrote",
+                      removed > 0 and _archie_named_count() == 0,
+                      f"-> removed {removed}, {_archie_named_count()} left")
+        except RuntimeError as ex:
+            print(f"       skipped - needs dev_mode for the rename step ({ex})")
 
     print()
     if FAILS:
