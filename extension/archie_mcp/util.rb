@@ -1,5 +1,6 @@
 # Geometry + tree helpers. All public numbers are METERS; SketchUp's Ruby API
 # is inches internally, so every boundary crossing converts explicitly.
+# (Edits to this folder are pushed into SketchUp automatically — tools/dev_install.py)
 module Archie
   module Util
     M_PER_IN = 0.0254
