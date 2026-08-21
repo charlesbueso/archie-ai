@@ -40,7 +40,53 @@ async def main():
 
             tools = await s.list_tools()
             names = sorted(t.name for t in tools.tools)
-            check("18 tools listed", len(names) == 18, len(names))
+            # Assert the tools that must EXIST, not a count - a hardcoded
+            # number goes stale on every release and says nothing about
+            # whether the tool Claude Desktop needs is actually reachable.
+            required = {"health_check", "survey_model", "describe_building",
+                        "find", "audit_model", "survey_state", "locate",
+                        "get_model_info", "list_openings", "resize_opening",
+                        "create_snapshot", "restore_version"}
+            missing = sorted(required - set(names))
+            check("every required tool is exposed over MCP", not missing,
+                  f"{len(names)} tools, missing {missing}")
+
+            # The semantic layer, exercised through the real protocol rather
+            # than the raw bridge - this is the path Claude Desktop uses.
+            sv = payload(await s.call_tool("survey_model",
+                                           {"write_names": False}))
+            check("survey_model via MCP", bool(sv.get("levels")),
+                  f"{len(sv.get('levels', []))} levels, "
+                  f"{len(sv.get('rooms', []))} rooms, "
+                  f"{len(sv.get('elements', []))} elements")
+            cov = sv.get("coverage") or {}
+            check("survey reports coverage via MCP",
+                  "horizontal_accounted_pct" in cov,
+                  f"{cov.get('horizontal_accounted_pct')}%")
+
+            db = payload(await s.call_tool("describe_building", {}))
+            check("describe_building via MCP", bool(db.get("levels")),
+                  f"levels={[lv['id'] for lv in db.get('levels', [])]}")
+            check("describe_building stays compact",
+                  len(json.dumps(db)) < 6000, f"{len(json.dumps(db))} chars")
+
+            fd = payload(await s.call_tool("find", {"query": "el cuarto mas grande"}))
+            check("find via MCP returns explained matches",
+                  bool(fd.get("matches")) and
+                  all(m.get("why") for m in fd["matches"]),
+                  f"top={fd['matches'][0]['slug'] if fd.get('matches') else None}")
+
+            au = payload(await s.call_tool("audit_model", {}))
+            check("audit_model via MCP", "findings" in au,
+                  f"{au.get('count')} findings")
+
+            # A survey name must work as `ref` on a geometry tool over MCP -
+            # that is the whole point of issuing names.
+            if fd.get("matches"):
+                lc = payload(await s.call_tool(
+                    "locate", {"ref": fd["matches"][0]["slug"], "zoom": False}))
+                check("a survey name works as ref over MCP",
+                      "located" in lc, lc.get("located"))
 
             hc = payload(await s.call_tool("health_check", {}))
             check("health_check: sketchup connected",
@@ -63,8 +109,14 @@ async def main():
                   and abs(o.get("width", 0) - 1.50) < 0.02
                   and abs(o.get("height", 0) - 1.80) < 0.02
                   and o.get("center", [0, 0, 9])[2] < 3.0]
-            check("PB-W1 found via MCP", len(w1) == 1,
-                  w1[0]["id"] if w1 else data[:1])
+            # This mutation round-trip is written against CASA CUMBRES and
+            # its PROPUESTA copy. Skip it on any other model rather than
+            # reporting a failure that only means "different file open".
+            if not w1:
+                print("[SKIP] mutation round-trip - needs the CASA CUMBRES "
+                      "model with its PROPUESTA copy open")
+            else:
+                check("PB-W1 found via MCP", len(w1) == 1, w1[0]["id"])
 
             if w1:
                 r1 = payload(await s.call_tool("resize_opening", {
