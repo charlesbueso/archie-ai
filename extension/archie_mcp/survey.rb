@@ -70,6 +70,11 @@ module Archie
       'DOOR' => 'puerta acceso',
       'WINDOW' => 'ventana',
       'GLAZING' => 'cancel vidrio ventanal',
+      # B2: "la ventana mas grande" devolvia 1.5 m2 porque los 32 ASSEMBLY
+      # quedaban fuera del vocabulario — y ahi viven TODOS los panos grandes,
+      # incluido el de 12.60 x 2.10. Un conjunto es una ventana para quien
+      # pregunta; que sea multi-hoja es un detalle de como se edita.
+      'ASSEMBLY' => 'ventana ventanal cancel vano pano conjunto',
       'EXTERIOR_WALL' => 'muro exterior fachada',
       'INTERIOR_WALL' => 'muro interior divisorio',
       'FLOOR_SLAB' => 'losa piso entrepiso',
@@ -1284,7 +1289,13 @@ module Archie
           'level_name' => level_name[e['level']],
           'side' => e['side'], 'side_es' => e['side_es'],
           'name' => e['name'],
-          'area_m2' => e['area_m2'], 'width_m' => e['width_m'],
+          # B4: find devolvia el ancho pero no el alto, asi que no podia
+          # contestar "cual es la mas grande Y cuanto mide" sin una segunda
+          # llamada. Va la medida completa.
+          'area_m2' => e['area_m2'] || (e['width_m'] && e['height_m'] ?
+                        Util.r(e['width_m'] * e['height_m'], 2) : nil),
+          'width_m' => e['width_m'], 'height_m' => e['height_m'],
+          'sill_m' => e['sill_m'],
           'pid' => e['pid'], 'opening_id' => e['opening_id'],
           'point' => e['point'], 'z' => e['z'],
           # Relative to the best match in this result set, so the ranking is

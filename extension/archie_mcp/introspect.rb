@@ -54,6 +54,29 @@ module Archie
     # is its own little container.
     FRAME_FILL_FRAC = 0.7
 
+    # B15: una hoja dentro de un conjunto es SUSTANCIALMENTE mas angosta que
+    # el conjunto. Un hermano casi tan ancho como el primario no es una luz
+    # dentro de el: es EL MISMO vano visto en otro plano paralelo — la cara
+    # frontal del marco, la trasera, el vidrio. Contarlos convertia una
+    # ventana de una sola hoja en un conjunto fantasma, y ASSEMBLY bloquea
+    # resize_opening: 32 de 55 vanos del modelo de ladera quedaron inertes.
+    LIGHT_MAX_FRAC = 0.8
+
+    # B3: un datum es una superficie sobre la que se PISA, asi que tiene que
+    # estar a la altura del vano o por debajo. La tolerancia hacia ARRIBA era
+    # de 0.35 m — un piso 35 cm mas alto que el vano podia ser su referencia —
+    # y eso FABRICABA justo el antepecho negativo que pretendia absorber.
+    #
+    # En el modelo de ladera: 15 de 25 anomalias eran negative_sill, ninguna
+    # real. La puerta de acceso principal (sillar real z=0.15, explanada en
+    # z=0.10, o sea +0.05 sobre lo pisable) tomo como datum el 0.35 y reporto
+    # -0.20 -> AMBIGUOUS en vez de DOOR -> DOOR=0 en planta baja -> la
+    # orientacion cayo a su valor por defecto y erro la fachada por 90
+    # grados, arrastrando toda la nomenclatura de lados.
+    #
+    # Ahora solo se admite ruido numerico hacia arriba.
+    FFL_ABOVE_TOL = 0.05
+
     def self.slabs(model, conts = nil)
       conts ||= Util.containers(model)
       out = []
@@ -322,6 +345,12 @@ module Archie
       return cached[1] if cached && cached[0] == key
       conts ||= Util.containers(model)
       out = storeys(slabs(model, conts), model, conts).map { |s| s['ffl_z'] }
+      # B3: y las superficies pisables sueltas — decks, plataformas,
+      # explanadas de acceso. Son contra lo que un arquitecto mide un
+      # antepecho, y en un modelo hecho de caras sueltas son las UNICAS
+      # superficies que existen. Candidatos de mas son inofensivos:
+      # ffl_for toma el mas alto que no rebase el vano.
+      out = (out + loose_surfaces(model).map { |sf| sf['z'] }).sort.uniq
       @ffl_cache = [key, out]
       out
     end
@@ -481,10 +510,16 @@ module Archie
       # around a multi-leaf assembly, not an individually-editable opening.
       clusters.each do |cl|
         prim = cl[:primary]
+        span = prim[:h1] - prim[:h0]
         inside = clusters.count do |o|
           next false if o.equal?(cl)
-          o[:axis] == cl[:axis] && o[:hc] > prim[:h0] && o[:hc] < prim[:h1] &&
-            (o[:zc] - cl[:zc]).abs < 1.5
+          next false unless o[:axis] == cl[:axis]
+          next false unless o[:hc] > prim[:h0] && o[:hc] < prim[:h1]
+          next false unless (o[:zc] - cl[:zc]).abs < 1.5
+          # Ver LIGHT_MAX_FRAC: un hermano casi tan ancho como el primario es
+          # el mismo hueco en otro plano, no una luz dentro de el.
+          op = o[:primary]
+          span.positive? && (op[:h1] - op[:h0]) < span * LIGHT_MAX_FRAC
         end
         cl[:assembly] = inside >= 2
       end
@@ -520,7 +555,7 @@ module Archie
     end
 
     def self.ffl_for(sill_z, ffls)
-      below = ffls.select { |z| z <= sill_z + 0.35 }
+      below = ffls.select { |z| z <= sill_z + FFL_ABOVE_TOL }
       below.empty? ? ffls.min : below.max
     end
 
