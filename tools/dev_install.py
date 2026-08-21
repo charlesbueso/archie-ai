@@ -34,6 +34,7 @@ import platform
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -240,6 +241,19 @@ def check_claude(fix: bool = False) -> bool:
     cc.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     print(f"      respaldo: {backup.name}")
     print(f"      repuntado -> {repo_server}")
+
+    # Construir el entorno YA. Si se deja para el primer arranque de Claude
+    # Desktop, uv se pone a resolver dependencias, Claude se cansa de esperar
+    # y muestra "Server disconnected" — que es justo lo que paso al repuntar
+    # este config la primera vez.
+    print("      preparando el entorno del servidor...", end=" ", flush=True)
+    try:
+        subprocess.run([shutil.which("uv") or "uv", "run", "--project",
+                        str(repo_server), "python", "-c", "pass"],
+                       check=True, capture_output=True, timeout=900)
+        print("listo")
+    except Exception as e:  # noqa: BLE001
+        print(f"fallo ({type(e).__name__}) - el primer arranque sera lento")
     print("      REINICIA Claude Desktop por completo (icono junto al reloj -> Quit)")
     return True
 

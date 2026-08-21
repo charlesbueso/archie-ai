@@ -18,6 +18,7 @@ Nunca borra nada y se puede volver a correr sin problema.
 import json
 import platform
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -104,6 +105,32 @@ def main() -> None:
         print("")
         print("  MODO PRUEBA: no se escribio nada. Se habria registrado:")
         print("    " + json.dumps(config["mcpServers"]["archie"]))
+
+    # Preparar el entorno AHORA y no en el primer arranque de Claude.
+    #
+    # `uv run` construye el entorno la primera vez que se ejecuta: descarga
+    # unos 39 paquetes. Si eso pasa cuando Claude Desktop lanza el servidor,
+    # Claude se cansa de esperar y muestra "Server disconnected" — y la
+    # primerisima experiencia del arquitecto es un error. Le paso a Carlos en
+    # su propia maquina, con la cache caliente; en una maquina nueva bajando
+    # de internet es peor.
+    #
+    # Aqui el usuario ya sabe que esta instalando y una barra que tarda es
+    # normal. Si falla, no se aborta: Claude lo reintentara solo, nada mas
+    # que lento.
+    if not DRY:
+        print("  Preparando el entorno (puede tardar 1 o 2 minutos)...")
+        try:
+            subprocess.run(
+                [shutil.which("uv") or "uv", "run", "--project", str(SERVER_DIR),
+                 "python", "-c", "pass"],
+                check=True, capture_output=True, timeout=900)
+            print("  Entorno listo.")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+                FileNotFoundError, OSError):
+            print("  (se preparara solo la primera vez que abras Claude;")
+            print("   si te dice que no puede conectar, cierra Claude y")
+            print("   vuelve a abrirlo una vez mas)")
 
     rbz = sorted(HERE.parent.glob("archie_sketchup_v*.rbz"))
     nombre = rbz[-1].name if rbz else "archie_sketchup_....rbz"
