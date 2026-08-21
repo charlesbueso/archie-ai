@@ -29,15 +29,20 @@ con tu propia cuenta de Claude, y 10 minutos.
    - Mac: `bash install/install-mac.sh`
    - Windows: clic derecho en `install\install-windows.ps1` → *Run with PowerShell*
 4. **Instala la extensión en SketchUp**: Window → Extension Manager →
-   *Install Extension* → elige `archie_sketchup_v0.4.0.rbz` de la carpeta.
+   *Install Extension* → elige `archie_sketchup_v0.5.0.rbz` de la carpeta.
    Si lo rechaza: Window → Preferences → Extensions → política *Unrestricted*.
    **Reinicia SketchUp.** El servidor de Archie arranca solo.
 5. **Cierra Claude Desktop POR COMPLETO** (icono de la bandeja / barra de menú
    → Quit) y ábrelo de nuevo.
 6. **Prueba**: abre un modelo `.skp` guardado en SketchUp y dile a Claude:
-   *"Corre health_check en Archie"*. Debe responder que SketchUp está
-   conectado. Luego prueba: *"Lista las ventanas y puertas del modelo"*.
-7. **Organiza por cliente y proyecto** (opcional): *"Registra un cliente
+   *"¿Está conectado Archie?"*. Debe responder que SketchUp responde y qué
+   modelo tienes abierto.
+7. **Estudia el modelo** — el paso que habilita todo lo demás:
+   *"Estudia el modelo"*. Tarda entre 5 y 30 segundos y guarda lo que
+   entendió dentro del propio `.skp`, así que sólo se hace una vez.
+   Luego pruébalo: *"Descríbeme el edificio"*, *"¿qué tiene de raro este
+   modelo?"*, *"enséñame el cuarto más grande de arriba"*.
+8. **Organiza por cliente y proyecto** (opcional): *"Registra un cliente
    llamado [nombre] y crea un proyecto con este modelo"*. Después, en
    cualquier chat nuevo: *"Abre el proyecto de [nombre]"* — Claude lee el
    resumen del proyecto automáticamente.
@@ -99,10 +104,14 @@ is just a fast, repeatable script to prove everything's wired up.
 1. Open any **saved** `.skp` in SketchUp (during beta: work on a **copy** of
    real projects).
 2. In Claude Desktop:
-   - *"Run health_check on Archie"* → should report SketchUp connected and
-     which model is open.
-   - *"Survey this model — slabs, storeys, structure"* → `get_model_info`
-   - *"List all door and window openings with sizes"* → `list_openings`
+   - *"Is Archie connected?"* → should report SketchUp connected and which
+     model is open.
+   - *"Study this model"* → the survey. 5–30 seconds depending on size, and
+     it is stored inside the `.skp`, so it happens once per model.
+   - *"Describe the building"* → storeys, rooms with areas, outdoor areas,
+     and how much of the model Archie managed to place.
+   - *"What's odd about this model?"* → the audit. Read-only.
+   - *"Show me the biggest room upstairs"* → the camera moves in SketchUp.
 3. Try an edit on a copy: *"Make that 1.20 window 1.50 wide and 1.80 tall
    with a 0.50 sill"*. Claude resizes it, verifies the result, and a snapshot
    is saved automatically first.
@@ -113,8 +122,30 @@ is just a fast, repeatable script to prove everything's wired up.
    conversation: *"Open the Acme project"* — Claude reads back the project
    brief automatically.
 
-### What Archie can do today (v0.4)
+### What Archie can do today (v0.5)
 
+**It studies the building first.** `"Study this model"` reads the whole file
+once and stores what it understood *inside the .skp*: human storeys (Planta
+Baja / Nivel 1 / Azotea rather than raw heights), rooms with their areas,
+which walls are facade and which are internal, the site and its outdoor
+areas — and a stable name for every element (`BALC-N1-01`, `VENT-PB-03`).
+Everything after that answers from the same reading, so two questions about
+the same wall can't disagree.
+
+- **Ask in your own words**: *"el balcón de atrás"*, *"the biggest room
+  upstairs"*, *"las ventanas de la planta baja"*. Accents optional. You get
+  ranked candidates each with the reason it matched — never a silent single
+  guess. If two tie, Archie asks instead of picking.
+- **Names you can say**: the survey writes its names into SketchUp's Outliner
+  *only where the group had no name of its own*, so you can find things
+  without Claude too. Ask *"remove the names you added"* to reverse exactly
+  those — names you wrote yourself are never touched.
+- **It tells you what it did not understand**: every survey reports the
+  percentage of the model it could place, and names what it could not, with
+  areas and heights. Silence never means "there was nothing there".
+- **Audit**: *"what's odd about this model?"* — duplicate slabs stacked on
+  each other, degenerate geometry, sills below floor level. Read-only, so it
+  is safe on any file.
 - **Read**: model survey (slabs/losas, storey levels, structure), door &
   window inventory with sizes and sill heights, current selection.
 - **Show you where something is**: ask *"show me that window"* and Archie
@@ -147,8 +178,13 @@ is just a fast, repeatable script to prove everything's wired up.
 - **Tells you about problems it finds**: degenerate slabs, openings below
   floor level and other anomalies are reported, never quietly skipped.
 
-Not yet: adding a whole storey in one step, and walls that aren't
-axis-aligned when *cutting openings* (creating angled walls is fine).
+**Not yet**: moving walls; adding a whole storey in one step; walls that
+aren't axis-aligned when *cutting openings* (creating angled walls is fine);
+recognising what a pool, a car or a piece of furniture *is* — they show up as
+unclassified geometry, and Archie says so. It also can't know what a room is
+*for* unless your model carries layers or named groups (`RECÁMARA 1`);
+otherwise rooms are reported by size and position. And without modelled
+ground there is no site, so "the back garden" has nothing to refer to.
 
 ### Troubleshooting
 
