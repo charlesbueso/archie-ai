@@ -3,6 +3,7 @@
     .venv/Scripts/python.exe tools/dev_install.py
     .venv/Scripts/python.exe tools/dev_install.py --watch
     .venv/Scripts/python.exe tools/dev_install.py --bump 0.5.1
+    .venv/Scripts/python.exe tools/dev_install.py --claude
 
 Por que existe
 --------------
@@ -19,6 +20,8 @@ Lo que hace:
   3. recarga los modulos DENTRO de SketchUp por el puente, en el orden de
      dependencias, sin cerrar SketchUp ni perder el modelo abierto
   4. comprueba que la version que responde el puente es la del repo
+  5. comprueba que Claude Desktop lance ESTE servidor y no otra copia
+     (--claude lo repunta al repo; hay que reiniciar Claude despues)
 
 --bump X.Y.Z cambia las CUATRO cadenas de version a la vez (extension,
 archie_mcp.rb, __init__.py, pyproject.toml). Se desincronizaban solas y
@@ -156,10 +159,89 @@ def sync(verbose: bool = True) -> bool:
     ok = got == want
     mark = "OK" if ok else "DESINCRONIZADO"
     print(f"  recargado en SketchUp: extension {got} / repo {want}  [{mark}]")
+    if verbose:
+        check_claude(fix="--claude" in sys.argv)
     if not ok:
         print("      la extension responde otra version que el repo — casi")
         print("      siempre es una segunda copia instalada en Plugins")
     return ok
+
+
+def claude_config_path() -> Path:
+    if platform.system() == "Darwin":
+        return (Path.home() / "Library" / "Application Support" / "Claude"
+                / "claude_desktop_config.json")
+    if platform.system() == "Windows":
+        import os
+        appdata = os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "Claude" / "claude_desktop_config.json"
+    return Path.home() / ".config" / "Claude" / "claude_desktop_config.json"
+
+
+def claude_server_dir() -> Path | None:
+    """Que copia del servidor Python lanza Claude Desktop."""
+    cc = claude_config_path()
+    if not cc.exists():
+        return None
+    try:
+        cfg = json.loads(cc.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+    args = cfg.get("mcpServers", {}).get("archie", {}).get("args", [])
+    for i, a in enumerate(args):
+        if a == "--project" and i + 1 < len(args):
+            return Path(args[i + 1])
+    return None
+
+
+def check_claude(fix: bool = False) -> bool:
+    """La MITAD OLVIDADA del ciclo, y la que costo una sesion entera de pruebas.
+
+    dev_install recarga la extension Ruby dentro de SketchUp, pero Claude
+    Desktop lanza su PROPIA copia del servidor Python desde donde diga su
+    configuracion. Estuvo apuntando a C:/Archie/archie-beta-0.4.1 mientras el
+    repo iba en 0.5.0: la extension respondia 0.5.0, el servidor 0.4.1, y las
+    seis herramientas nuevas sencillamente no existian en la conversacion.
+    Nada falla — simplemente se prueba la version de hace dos semanas.
+    """
+    repo_server = (ROOT / "server").resolve()
+    current = claude_server_dir()
+    want = repo_version()
+
+    if current is None:
+        print("  Claude Desktop: no hay entrada 'archie' en su configuracion")
+        return False
+
+    if current.resolve() == repo_server:
+        print(f"  Claude Desktop: apunta al repo  [OK {want}]")
+        return True
+
+    got = "?"
+    init = current / "archie_mcp" / "__init__.py"
+    if init.exists():
+        m = re.search(r'__version__ = "([^"]+)"', init.read_text(encoding="utf-8"))
+        got = m.group(1) if m else "?"
+
+    print("  [!] Claude Desktop NO apunta al repo")
+    print(f"      corre:  {current}   (version {got})")
+    print(f"      repo:   {repo_server}   (version {want})")
+    if not fix:
+        print("      arreglalo con:  dev_install.py --claude")
+        return False
+
+    cc = claude_config_path()
+    backup = cc.with_suffix(f".backup-{time.strftime('%Y%m%d-%H%M%S')}.json")
+    shutil.copy2(cc, backup)
+    cfg = json.loads(cc.read_text(encoding="utf-8"))
+    cfg.setdefault("mcpServers", {})["archie"] = {
+        "command": "uv",
+        "args": ["run", "--project", str(repo_server), "archie-mcp"],
+    }
+    cc.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    print(f"      respaldo: {backup.name}")
+    print(f"      repuntado -> {repo_server}")
+    print("      REINICIA Claude Desktop por completo (icono junto al reloj -> Quit)")
+    return True
 
 
 def watch() -> None:

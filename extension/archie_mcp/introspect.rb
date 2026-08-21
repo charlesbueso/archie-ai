@@ -843,7 +843,12 @@ module Archie
         end
         axis = near ? near[:cluster][:axis] : 'x'
         size = near ? [near[:cluster][:primary][:w], near[:cluster][:primary][:h]].max : 1.5
-        host = Util.world_bbox(entity, cont[:transform])
+        # Util.cont_bbox, not world_bbox: an opening cut into LOOSE geometry
+        # is hosted by the model root, whose :entity is nil. world_bbox calls
+        # entity.definition and dies with "undefined method 'definition' for
+        # nil" - which is exactly what a real model made entirely of loose
+        # faces produced, so locate was unusable on the whole file.
+        host = Util.cont_bbox(cont)
         host_centre = [(host[:min][0] + host[:max][0]) / 2.0,
                        (host[:min][1] + host[:max][1]) / 2.0]
         dist = [3.0, size * 2.4].max
@@ -889,12 +894,15 @@ module Archie
                              'to find the opening ids near it' }
         end
         entity = cont[:entity]
-        bb = Util.world_bbox(entity, cont[:transform])
+        bb = Util.cont_bbox(cont)
         centre_m = [(bb[:min][0] + bb[:max][0]) / 2.0,
                     (bb[:min][1] + bb[:max][1]) / 2.0,
                     (bb[:min][2] + bb[:max][2]) / 2.0]
-        # View#zoom takes entities or a Selection — never a BoundingBox
-        view.zoom([entity]) if zoom
+        # View#zoom takes entities or a Selection — never a BoundingBox.
+        # The model root has no entity to zoom to; frame its bounds instead.
+        if zoom
+          entity ? view.zoom([entity]) : view.zoom_extents
+        end
         label = "#{cont[:path]} (pid #{cont[:pid]})"
       else
         raise 'pass either pid or opening_id'
@@ -903,6 +911,11 @@ module Archie
       if select && entity
         model.selection.clear
         model.selection.add(entity)
+      elsif select
+        # Nothing selectable: the host is loose geometry at the model root.
+        # Say so rather than silently leaving the previous selection on
+        # screen, which reads as "it selected the wrong thing".
+        model.selection.clear
       end
       view.refresh
 
