@@ -62,6 +62,15 @@ module Archie
     # level from masking the fact that nothing actually represents its floor.
     HORIZONTAL_KINDS = %w[FLOOR_SLAB ROOF_SLAB BALCONY TERRACE
                           SITE FLOOR_PLATE ROOF_PLATE DECK].freeze
+    # Un cuarto es un espacio con algo ENCIMA. Sin esta prueba, en una casa
+    # de ladera los cortes de talud forman un contorno cerrado alrededor de
+    # todo el predio, el flood-fill no puede salir, y el jardin entero se
+    # reporta como un cuarto: 426.2 m2 en un modelo cuya casa mide 13 x 8.5.
+    #
+    # La misma regla, al reves, PRODUCE las areas exteriores que faltaban: lo
+    # que esta cercado pero descubierto es patio, no habitacion.
+    ROOM_MIN_COVER   = 0.5
+    CEILING_MIN_RISE = 1.5  # m, un techo esta al menos asi de alto
     ROOM_MIN_AREA    = 1.5  # m2 — below this it is a duct or a modelling scrap
     OUTDOOR_MIN_AREA = 4.0  # m2
     SITE_MIN_AREA    = 20.0 # m2 — a slab this big at ground level is terrain
@@ -267,6 +276,30 @@ module Archie
       [xs.min, ys.min, xs.max, ys.max]
     end
 
+    # Superficies horizontales que hacen de techo para un nivel dado.
+    def self.ceiling_rects(surfaces, slab_list, level)
+      floor_z = level['ffl'].to_f + CEILING_MIN_RISE
+      rects = surfaces.select { |sf| sf['z'].to_f > floor_z }
+                      .map { |sf| [sf['x_min'], sf['y_min'], sf['x_max'], sf['y_max']] }
+      rects + slab_list.select { |sl| sl['x_min'] && sl['z_bottom'].to_f > floor_z }
+                       .map { |sl| [sl['x_min'], sl['y_min'], sl['x_max'], sl['y_max']] }
+    end
+
+    # Que fraccion del recinto tiene techo. Se muestrea: en un recinto de
+    # decenas de miles de celdas, doscientas puntos bastan para decidir si
+    # esta cubierto o a cielo abierto, y recorrerlas todas costaba segundos.
+    def self.covered_fraction(room, raster, ceilings)
+      cells = room['cells']
+      return 0.0 if cells.nil? || cells.empty? || ceilings.empty?
+      step = [cells.length / 200, 1].max
+      sample = cells.each_slice(step).map(&:first)
+      hit = sample.count do |(ix, iy)|
+        px, py = raster.centre_of(ix, iy)
+        ceilings.any? { |r| px >= r[0] && px <= r[2] && py >= r[1] && py <= r[3] }
+      end
+      hit.to_f / sample.length
+    end
+
     # --- the per-level pass -------------------------------------------------
     # One raster, one flood, and rooms + exterior/interior walls + footprint
     # all come out of it. See grid.rb for why the flood is 4-connected and why
@@ -464,8 +497,26 @@ module Archie
     # floor level it is that storey's floor; below the lowest storey and
     # reaching past the building it is the site; well above the top storey it
     # is roof. Anything else outdoors at storey level is a deck or terrace.
-    def self.classify_surface(surf, levels, footprint)
+    # Nada DENTRO de un edificio abarca el predio entero. Un plano horizontal
+    # que ocupa casi toda la planta del modelo es el terreno, aunque un nivel
+    # coincida con su altura — y en una casa de ladera coincide, porque los
+    # cortes de talud cuentan como "muros parados en un piso" y fabrican un
+    # nivel a la cota del terreno.
+    #
+    # Esto es lo que hacia que el terreno de hill-house (431.7 m2, el 100% del
+    # predio) se reportara como FLOOR_PLATE: de ahi salia la planta PB a -0.9,
+    # el "cuarto" de 426 m2 apoyado en el, y la ausencia de jardin — porque el
+    # jardin ya estaba contado como piso.
+    SITE_SPAN_FRAC = 0.85
+
+    def self.classify_surface(surf, levels, footprint, model_area = nil)
       z = surf['z'].to_f
+      if model_area && model_area.positive?
+        span = (surf['x_max'] - surf['x_min']) * (surf['y_max'] - surf['y_min'])
+        if span >= model_area * SITE_SPAN_FRAC && z <= levels.last['ffl'].to_f + 0.5
+          return ['SITE', level_for(z, levels)]
+        end
+      end
       lowest = levels.first['ffl'].to_f
       highest = levels.last['ffl'].to_f
 
@@ -788,8 +839,10 @@ module Archie
       # that no container represents. Until these were read, `slabs` saw 5
       # objects on a model with 4088 m2 of horizontal surface.
       surfaces = Introspect.loose_surfaces(model)
+      mb = Util.cont_bbox(conts.find { |c| c[:root] })
+      model_area = (mb[:max][0] - mb[:min][0]) * (mb[:max][1] - mb[:min][1])
       surf_kinds = surfaces.map do |sf|
-        kind, lvl = classify_surface(sf, levels, footprint)
+        kind, lvl = classify_surface(sf, levels, footprint, model_area)
         [sf, kind, lvl]
       end
       site_rects = surf_kinds.select { |(_, k, _)| k == 'SITE' }.map { |(sf, _, _)| sf }
@@ -808,17 +861,54 @@ module Archie
       model.start_operation('Archie survey', true)
       begin
         # --- rooms ---------------------------------------------------------
+        slab_list_for_ceil = Introspect.slabs(model, conts)
         levels.each do |l|
           lv = per_level[l['id']]
           next unless lv['rooms']
-          lv['rooms'].sort_by { |r| [r['bbox'][0], r['bbox'][1]] }.each_with_index do |r, i|
+          ceils = ceiling_rects(surfaces, slab_list_for_ceil, l)
+          # El piso mas grande de este nivel que NO sea terreno. Un recinto
+          # mas grande que eso no cabe en el edificio: el flood-fill se salio
+          # por el sitio en vez de toparse con un muro.
+          real_floor = surf_kinds.select do |(sf, kind, lvl)|
+            kind != 'SITE' && lvl && lvl['id'] == l['id'] &&
+              (sf['z'].to_f - l['ffl'].to_f).abs <= 1.5
+          end.map { |(sf, _, _)| sf['area_m2'].to_f }.max
+          n = 0
+          lv['rooms'].sort_by { |r| [r['bbox'][0], r['bbox'][1]] }.each do |r|
+            cov = covered_fraction(r, lv['raster'], ceils)
+
+            # A cielo abierto: es patio, no habitacion. Se emite como area
+            # exterior — el mismo recinto que antes mentia como cuarto ahora
+            # aporta el jardin que faltaba.
+            # Sin ningun piso que no sea terreno, este nivel no es una planta
+            # habitable: es suelo. Ningun recinto suyo puede ser habitacion.
+            leaked = real_floor.nil? || r['area_m2'].to_f > real_floor * 1.25
+            if leaked || cov < ROOM_MIN_COVER
+              side = footprint ? Grid.side_of(r['point'] || [0, 0], footprint,
+                                              orient['front_axis']) : nil
+              outdoor['areas'] << {
+                'side' => side, 'side_es' => side && Grid::SIDE_ES[side],
+                'name' => "#{side == 'front' ? 'acceso' : 'patio'} "                           "#{side ? Grid::SIDE_ES[side] : ''}".strip,
+                'area_m2' => r['area_m2'], 'point' => r['point'],
+                'enclosed' => true, 'covered' => Util.r(cov, 2),
+                'why' => (if leaked
+                            'cercado, pero mas grande que cualquier piso de '                             'este nivel: es exterior, no una habitacion'
+                          else
+                            'cercado pero descubierto'
+                          end)
+              }
+              next
+            end
+
+            n += 1
             name = room_name_from_model(model, conts, r, l, boxes)
-            slug = slug_for('ROOM', l['id'], i + 1)
             rooms_out << {
-              'slug' => slug, 'kind' => 'ROOM', 'level' => l['id'],
+              'slug' => slug_for('ROOM', l['id'], n), 'kind' => 'ROOM',
+              'level' => l['id'],
               'name' => name, 'name_source' => name ? 'model' : nil,
               'area_m2' => r['area_m2'], 'point' => r['point'],
               'z' => l['ffl'], 'bbox' => r['bbox'],
+              'covered' => Util.r(cov, 2),
               'confidence' => name ? 'named' : 'geometric'
             }
           end

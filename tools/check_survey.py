@@ -168,6 +168,24 @@ def main():
               total <= gross * 1.02,
               f"-> {round(total, 1)} m2 of rooms vs {round(gross, 1)} m2 gross")
 
+    # Un cuarto no puede ser mas grande que el piso sobre el que se para.
+    #
+    # Esta invariante reemplaza a "los cuartos caben en la huella", que PASO
+    # con un cuarto de 426 m2 en una casa de 13 x 8.5 — porque la huella
+    # tambien venia inflada por el mismo error. Una invariante medida contra
+    # un valor derivado del propio fallo no vale nada; hay que compararla con
+    # algo independiente, y aqui lo independiente es la superficie de piso
+    # realmente detectada (excluyendo el terreno, que no es un piso).
+    floors = {}
+    for e in elements:
+        if e["kind"] in ("FLOOR_PLATE", "FLOOR_SLAB", "DECK") and e.get("area_m2"):
+            floors[e["level"]] = max(floors.get(e["level"], 0), e["area_m2"])
+    oversized = [(r["slug"], r["area_m2"], floors.get(r["level"]))
+                 for r in rooms
+                 if floors.get(r["level"]) and r["area_m2"] > floors[r["level"]] * 1.25]
+    check("no room is bigger than the floor it sits on", not oversized,
+          f"-> {oversized[:3]}")
+
     # An opening belongs to the storey it was filed under.
     stray = []
     ffl = {lv["id"]: lv["ffl"] for lv in levels}
