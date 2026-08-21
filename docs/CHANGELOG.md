@@ -6,6 +6,82 @@ discoverable from the docs and cost days each.
 
 ---
 
+## v0.5.1 — lo que enseñó una casa de ladera
+
+Primera prueba beta real sobre `hill-house.skp`: un modelo de tres plantas en
+pendiente, con terreno modelado y **el 86% de sus muros como caras sueltas en
+la raíz**. Produjo un reporte de 17 bugs que resultaron ser **6 causas**.
+
+### Corregido
+
+- **El datum se elegía por encima del vano.** `ffl_for` aceptaba como
+  referencia un piso hasta 35 cm *más alto* que el hueco, así que la
+  tolerancia puesta para absorber antepechos negativos era la que los
+  fabricaba. Ahora el datum tiene que estar a la altura del vano o por debajo,
+  y las superficies pisables sueltas (decks, explanadas) cuentan como datum —
+  en un modelo de caras sueltas son las únicas superficies que existen.
+  *`negative_sill` 15 → 0 · anomalías 25 → 7 · `DOOR` 4 → 18.* La cadena que
+  esto rompía: sin puertas en planta baja la orientación caía a su valor por
+  defecto y erraba la fachada 90°, arrastrando toda la nomenclatura de lados.
+- **Un marco se leía como sistema de parteluces.** La detección de conjuntos
+  contaba como "luces internas" a los hermanos casi tan anchos como el propio
+  vano, que no son luces: son el mismo hueco visto en otro plano paralelo (la
+  cara frontal del marco, la trasera, el vidrio). *`ASSEMBLY` 32 → 15, con 17
+  vanos devueltos a `resize_opening`.*
+- **El terreno se clasificaba como losa de piso.** Un plano de 431.7 m² que
+  ocupaba el 100% del predio entraba como `FLOOR_PLATE`, y de ahí salían una
+  planta fantasma a la cota del talud, un "cuarto" de 426 m² apoyado en ella,
+  y la ausencia total de jardín — porque el jardín ya estaba contado como
+  piso. Nada dentro de un edificio abarca el predio entero.
+- **`find` no veía los conjuntos**, y ahí viven todos los paños grandes: *"la
+  ventana más grande"* contestaba 1.5 m². Ahora contesta 26.46 m². Además
+  devuelve alto, antepecho y área, no sólo el ancho.
+- **Dos vocabularios de niveles colisionaban.** `get_model_info` decía `N1`
+  para z=0.0 mientras `survey_model` decía `N1` para z=3.10. Las alturas
+  crudas pasan a `Z0..Zn`; el vocabulario de plantas es del survey y de nadie
+  más.
+- **`get_model_info.slabs` venía vacío** en modelos de caras sueltas, y
+  `set_slab_thickness` documenta que su pid sale de ahí: la herramienta era
+  inalcanzable sin decir por qué. Ahora se listan, marcadas `editable: false`
+  con su motivo.
+- **Los rechazos salían por excepción antes de calcular remedios**,
+  saltándose el contrato que la propia herramienta promete. `resize_opening`
+  sobre un conjunto devuelve ahora las medidas y los ids de las hojas que sí
+  aceptan edición individual — o admite que no hay ninguna. `merge_openings`
+  pre-chequea el host en vez de intentar, fallar y revertir.
+- **`locate` moría en geometría suelta** (`undefined method 'definition' for
+  nil`): un vano alojado por la raíz del modelo no tiene entidad. En
+  hill-house los 39 vanos están sueltos, o sea que `locate` era inservible en
+  el archivo entero.
+- **`audit_model` no aportaba nada** sobre el survey. Ahora agrupa por tipo,
+  recupera la explicación del elemento, y nombra las categorías que revisó y
+  salieron limpias — callar una categoría se lee como que no se revisó.
+
+### Instalación
+
+- **El entorno se prepara al instalar, no en el primer arranque de Claude.**
+  `uv` construye el entorno la primera vez que corre; si eso ocurre dentro del
+  arranque que lanza Claude Desktop, Claude se cansa de esperar y muestra
+  *"Server disconnected"*. La primerísima experiencia del arquitecto era un
+  error de conexión.
+- **`tools/dev_install.py`** instala la versión de trabajo sin reiniciar nada,
+  borra los `.rb` sobrantes de archivos renombrados, y **comprueba que Claude
+  Desktop lance este servidor y no otra copia** — una sesión entera de pruebas
+  se midió contra la versión anterior por eso.
+
+### Pruebas
+
+- Nueva invariante: **un cuarto no puede ser más grande que el piso sobre el
+  que se para.** Reemplaza a "los cuartos caben en la huella", que pasaba con
+  un cuarto de 426 m² porque la huella venía inflada por el mismo error. Una
+  invariante medida contra un valor derivado del propio fallo no vale nada.
+- Tres aserciones atadas a un modelo concreto (`18 tools`, el vano `PB-W1`,
+  `containers > 900`) marcaban como error el dato correcto en cuanto se abría
+  otro archivo. En un smoke se afirma la *forma* de la respuesta y se imprimen
+  los números.
+
+---
+
 ## v0.5.0 — the semantic layer
 
 Archie now understands the building before it touches it, and says so in the
