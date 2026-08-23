@@ -16,7 +16,7 @@ require_relative 'versioning'
 
 module Archie
   class Server
-    VERSION = '0.5.1'.freeze
+    VERSION = '0.5.2'.freeze
 
     @instance = nil
     class << self

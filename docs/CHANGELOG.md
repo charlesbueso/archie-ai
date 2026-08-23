@@ -6,6 +6,51 @@ discoverable from the docs and cost days each.
 
 ---
 
+## v0.5.2 — que entienda como habla un cliente
+
+La versión que se le entrega a los beta. El foco cambió de *"que el modelo
+esté bien leído"* a *"que entienda la frase que dice el cliente en la junta"*,
+que es lo que la herramienta siempre quiso ser.
+
+### Corregido — lenguaje
+
+- **El español marca el tamaño dentro de la palabra.** *"El ventanal que da al
+  jardín"* devolvía una ventana de 0.8 × 0.27 porque *ventanal* se trataba
+  como sinónimo neutro. Se resuelve por sufijo —no por lista— recortando y
+  comprobando que la raíz sea una palabra conocida, así vale para cualquier
+  sustantivo del vocabulario. El mínimo de largo protege palabras que terminan
+  igual sin ser derivadas: *salón* no es aumentativo de *sal*.
+- **"Piso" en español es planta y es suelo.** *"El cuarto grande del último
+  piso"* devolvía una losa de 267 m². Si el usuario nombra un cuarto, habla de
+  un espacio.
+- **La confianza siempre salía 1.00** en el primer resultado, porque sólo
+  medía posición relativa. *"La ventana de la recámara de mi hija"* contestaba
+  con seguridad total habiendo entendido una palabra de tres. Ahora mezcla
+  posición con **qué parte de la pregunta se usó**, y reporta lo que no
+  entendió. En una junta con cliente, no avisar que no sabes es el error que
+  cuesta caro.
+- **El núcleo manda.** En *"el ventanal que da al jardín"* el usuario pide un
+  ventanal; *jardín* dice dónde. Juntando todos los sustantivos como si
+  pesaran igual, la respuesta era el jardín de 426 m². En español el núcleo es
+  el primer sustantivo; lo que sigue tras *"de"* o *"que da a"* es complemento.
+- **Si el usuario nombra un tipo, no se le contesta con otro.** *"El jardín de
+  atrás"* —que en el modelo de prueba no existe, el único exterior está al
+  frente— devolvía una ventana. Ahora se ofrece lo que sí hay de ese tipo. Y
+  si un candidato no cumple una pista que el usuario dio, la confianza baja y
+  se dice por qué.
+
+### Documentación
+
+- La guía se reescribió alrededor del **flujo real de trabajo**: conectar un
+  modelo de cliente, pegar la transcripción de la junta, ejecutar los cambios
+  de la minuta, y experimentar. Con ligas de descarga y una sección de **cómo
+  volver a Archie** al día siguiente, que faltaba por completo.
+- Se documenta que **Claude Desktop puede pedir activar Archie por
+  conversación** — la causa número uno de *"no me funciona"*, y no estaba
+  escrita en ningún lado.
+
+---
+
 ## v0.5.1 — lo que enseñó una casa de ladera
 
 Primera prueba beta real sobre `hill-house.skp`: un modelo de tres plantas en

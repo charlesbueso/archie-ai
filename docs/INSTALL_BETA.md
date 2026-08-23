@@ -17,7 +17,7 @@ Necesitas tres cosas:
 - **SketchUp de escritorio, versión 2021 o más nueva.** La versión que corre
   en el navegador no sirve — no acepta extensiones.
 - **Claude Desktop**, con tu cuenta. Lo que uses se cobra a tu cuenta.
-- **La carpeta que te compartieron** (`archie-beta-0.5.0.zip`).
+- **La carpeta que te compartieron** (`archie-beta-0.5.2.zip`).
 
 Toma unos 10 minutos y no hay que saber nada de programación.
 
@@ -27,7 +27,7 @@ Toma unos 10 minutos y no hay que saber nada de programación.
 
 ### Paso 1 · Descomprime la carpeta
 
-Descomprime `archie-beta-0.5.0.zip` en un lugar donde la vayas a dejar
+Descomprime `archie-beta-0.5.2.zip` en un lugar donde la vayas a dejar
 **para siempre** — por ejemplo en `Documentos`.
 
 > **Importante:** no la borres ni la muevas después de instalar. Claude va a
@@ -85,7 +85,7 @@ Esto es lo único que se hace a mano, y es un menú de SketchUp.
 1. Abre **SketchUp**.
 2. Menú de arriba: **Window** → **Extension Manager**.
 3. Abajo a la izquierda hay un botón azul: **Install Extension**.
-4. Te pide un archivo. Elige **`archie_sketchup_v0.5.0.rbz`**, que está en la
+4. Te pide un archivo. Elige **`archie_sketchup_v0.5.2.rbz`**, que está en la
    carpeta que descomprimiste en el paso 1.
 5. **Cierra SketchUp y vuélvelo a abrir.**
 
@@ -112,6 +112,103 @@ minuto:
   menús. Clic → **Quit**.
 
 Vuelve a abrir Claude. **Ya está instalado.**
+
+---
+
+## Si Claude dice que no tiene acceso a SketchUp
+
+Aunque hayas instalado todo bien, **Claude Desktop a veces pide encender
+Archie en cada conversación**. Busca en esa conversación el icono de
+herramientas o conectores y asegúrate de que **Archie esté activado**.
+
+Es la causa número uno de *"no me funciona"*. Si el icono está encendido y
+sigue sin verlo, ve a [Si algo falla](#si-algo-falla).
+
+---
+
+## Volver a Archie mañana
+
+**Una vez instalado no se vuelve a instalar nunca.** Cada vez que lo quieras
+usar son tres cosas:
+
+1. **Abre SketchUp con tu modelo, y guárdalo.** Archie necesita que el archivo
+   esté guardado. Trabaja sobre una copia.
+2. **Abre Claude Desktop** y empieza una conversación nueva.
+3. **Pregúntale si está conectado:**
+
+   > ¿Estás conectado a SketchUp? ¿Qué modelo ves?
+
+   Si te contesta con el nombre de tu archivo, ya estás.
+
+**Modelo nuevo = estudiarlo una vez.** Si es un proyecto que Archie nunca vio,
+pídele *"estudia el modelo"* antes de nada. Si ya lo estudió, no hace falta
+repetirlo — queda guardado dentro del propio `.skp`. Si cambiaste mucha
+geometría, él mismo te avisa que hay que repetirlo.
+
+---
+
+## Cómo queremos que lo pruebes — las 4 fases
+
+Cada fase se apoya en la anterior.
+
+### Fase 1 · Conecta un modelo de cliente real
+
+Una **copia** de un proyecto tuyo de verdad, no un ejercicio. Entre más real
+y "sucio", mejor: eso es lo que nos sirve.
+
+> **Estudia el modelo que tengo abierto en SketchUp**
+>
+> **Descríbeme el edificio**
+>
+> **¿Qué tiene de raro este modelo?**
+
+*Qué mirar:* ¿los niveles corresponden a los reales? ¿los cuartos existen y
+miden más o menos lo que tú sabes? ¿te dijo algo de tu propio modelo que no
+sabías?
+
+### Fase 2 · Pásale la transcripción de la junta
+
+Zoom y Meet exportan la transcripción de la llamada. Cópiala y pégala en
+Claude tal cual, con esta instrucción:
+
+> **Ésta es la transcripción de mi junta con el cliente. Sácame la lista de
+> cambios que pidió, y para cada uno dime a qué elemento del modelo se
+> refiere.**
+
+*Qué mirar:* ¿identificó bien de qué ventana, cuarto o muro hablaba el
+cliente? Cuando no esté seguro **debe decirlo** y ofrecerte candidatos, no
+adivinar.
+
+Si no tienes una junta grabada sirve igual: escríbele un párrafo como si
+fuera el cliente hablando.
+
+### Fase 3 · Ejecuta los cambios de la minuta
+
+Uno por uno, y **pídele que te lo enseñe antes de cambiarlo**:
+
+> **Enséñame ésa**
+>
+> **Ahora hazla de 1.80 de ancho por 2.10 de alto**
+>
+> **Regrésalo a como estaba**
+
+*Qué mirar:* ¿la cámara llegó al elemento correcto? ¿el cambio se ve bien en
+pantalla, no sólo en la respuesta? ¿un Ctrl+Z lo revierte? Y si **no pudo**:
+¿te explicó por qué y te dio opciones, o sólo dijo que no?
+
+### Fase 4 · Experimenta a tu manera
+
+Sin guion. Pídele tres cosas que de verdad harías hoy en ese proyecto. Ésta
+es la fase más valiosa: todo lo de arriba lo escribimos nosotros sabiendo qué
+construimos.
+
+> **¿Qué puedes hacer con este modelo?**
+
+### Lo que más nos sirve que anotes
+
+**¿Hubo alguna respuesta que sonara bien pero estuviera mal?** Un error que se
+nota es un bug fácil; uno que no se nota es un problema de producto. Tú eres
+el único que puede cacharlo, porque conoces tu proyecto.
 
 ---
 
