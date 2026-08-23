@@ -1250,6 +1250,37 @@ module Archie
       end
     end.freeze
 
+    # El espanol marca el TAMANO dentro de la palabra: un "ventanal" es grande
+    # y una "ventanita" es chica. Tratarlos como sinonimos neutros hacia que
+    # "el ventanal que da al jardin" devolviera una ventana de 0.8 x 0.27.
+    #
+    # Se resuelve por sufijo y no por lista para que valga en cualquier
+    # sustantivo del vocabulario: se recorta el sufijo y, si la raiz (o la
+    # raiz + a/o) es una palabra que Archie conoce, se acepta. El minimo de
+    # largo protege palabras cortas que TERMINAN igual sin ser derivadas -
+    # "salon" no es un aumentativo de "sal", y "principal" no lo es de nada.
+    DIMIN  = %w[ito ita itos itas illo illa cito cita].freeze
+    AUGMEN = %w[on ona ones azo aza al ales].freeze
+
+    def self.known_word?(w)
+      KIND_WORDS.key?(w) || ROOM_WORDS.include?(w)
+    end
+
+    # -> [raiz, :big/:small] o [nil, nil]
+    def self.desize(tok)
+      DIMIN.each do |suf|
+        next unless tok.end_with?(suf) && tok.length > suf.length + 3
+        stem = tok[0...-suf.length]
+        %W[#{stem} #{stem}a #{stem}o].each { |c| return [c, :small] if known_word?(c) }
+      end
+      AUGMEN.each do |suf|
+        next unless tok.end_with?(suf) && tok.length > suf.length + 3
+        stem = tok[0...-suf.length]
+        %W[#{stem} #{stem}a #{stem}o].each { |c| return [c, :big] if known_word?(c) }
+      end
+      [nil, nil]
+    end
+
     SIDE_WORDS = { 'atras' => 'back', 'trasero' => 'back', 'trasera' => 'back',
                    'posterior' => 'back', 'fondo' => 'back',
                    'frente' => 'front', 'frontal' => 'front', 'delantero' => 'front',
@@ -1292,14 +1323,55 @@ module Archie
                                    .map { |l| l['id'] }
       end
 
-      kind_hits = []
-      tokens.each do |t|
-        KIND_WORDS.each { |w, ks| kind_hits.concat(ks) if token_match?(t, w) }
-      end
-      kind_hits.uniq!
-
       want_big   = raw.any? { |t| BIGGEST.include?(t) }
       want_small = raw.any? { |t| SMALLEST.include?(t) }
+
+      # Aumentativos y diminutivos: se sustituye el token por su raiz para
+      # que empareje, y el tamano que la palabra ya declaraba se conserva.
+      tokens = tokens.map do |t|
+        stem, size = desize(t)
+        next t unless stem
+        want_big = true if size == :big
+        want_small = true if size == :small
+        stem
+      end
+
+      # "Piso" en espanol es planta Y es suelo. Cuando el usuario nombra un
+      # CUARTO, habla de un espacio, no de una losa: "el cuarto grande del
+      # ultimo piso" devolvia una losa de 267 m2 porque "piso" emparejaba con
+      # FLOOR_PLATE. Si hay intencion de cuarto, gana el cuarto.
+      room_intent = (raw + tokens).any? do |t|
+        ROOM_WORDS.include?(t) || %w[cuarto cuartos espacio espacios
+                                     habitacion habitaciones recinto].include?(t)
+      end
+      # EL NUCLEO MANDA. En "el ventanal que da al jardin" el usuario pide un
+      # ventanal; "jardin" dice donde esta, no que cosa es. Juntando todos los
+      # sustantivos como si pesaran igual, la respuesta era el jardin de 426
+      # m2 — y en "la ventana de la recamara" era la recamara.
+      #
+      # En espanol el nucleo es el primer sustantivo de la frase; lo que sigue
+      # tras "de" o "que da a" es complemento. Asi que gana el primero que
+      # emparejo, y los demas quedan como contexto.
+      kind_hits = []
+      tokens.each do |t|
+        hits = []
+        KIND_WORDS.each { |w, ks| hits.concat(ks) if token_match?(t, w) }
+        next if hits.empty?
+        kind_hits = hits.uniq
+        break
+      end
+      kind_hits = ['ROOM'] if room_intent && kind_hits.include?('ROOM')
+
+      # Un token consumido como pista -un superlativo, un nivel, un lado- SI
+      # se entendio, aunque no empareje con el nombre de ningun elemento.
+      # Listarlo en "no entendi" hace quedar a Archie mas perdido de lo que
+      # esta y esconde las palabras que de verdad no supo leer.
+      consumed = tokens.select do |t|
+        BIGGEST.include?(t) || SMALLEST.include?(t) ||
+          UP_WORDS.include?(t) || DOWN_WORDS.include?(t) ||
+          SIDE_WORDS.key?(t) || ORDINALS.key?(t)
+      end
+
       sizes = {}
       candidates.each do |e|
         sizes[e['slug']] = (e['area_m2'] ||
@@ -1320,6 +1392,11 @@ module Archie
         matched = tokens.select { |t| hay_tokens.any? { |h| token_match?(t, h) } }
         score += matched.length * 1.0
         why << "matches #{matched.join(', ')}" unless matched.empty?
+        matched_here = matched
+        # Pistas que el usuario dio y este candidato NO cumple. Contarlas
+        # aparte es lo que evita el "1.00 de confianza" sobre el jardin del
+        # frente cuando preguntaron por el de atras.
+        unmet = 0
 
         if kind_hits.any?
           if kind_hits.include?(e['kind'])
@@ -1357,6 +1434,7 @@ module Archie
             why << "on #{level_name[e['level']] || e['level']}"
           else
             score -= 1.5
+            unmet += 1
           end
         end
         if side_hits.any?
@@ -1365,12 +1443,44 @@ module Archie
             why << "on the #{e['side']} side"
           else
             score -= 1.5
+            unmet += 1
+            why << "NO on the side you asked for — this one is #{e['side']}"
           end
         end
-        { 'e' => e, 'score' => score, 'why' => why }
+        { 'e' => e, 'score' => score, 'why' => why,
+          'used' => [(matched_here + consumed).uniq.length - unmet, 0].max,
+          'missed' => tokens - matched_here - consumed }
       end
 
-      best = scored.select { |s| s['score'] > 0.5 }.sort_by { |s| -s['score'] }
+      # Si el usuario NOMBRO un tipo, no se le contesta con otro. Antes era
+      # una penalizacion blanda, y "el jardin de atras" -que en este modelo no
+      # existe, el unico exterior esta al frente- devolvia una ventana con
+      # media confianza. Vale mucho mas decir "no hay jardin atras, el que
+      # tengo esta al frente" que entregar algo del tipo equivocado.
+      pool = kind_hits.any? ? scored.select { |x| kind_hits.include?(x['e']['kind']) } : scored
+      best = pool.select { |s| s['score'] > 0.5 }.sort_by { |s| -s['score'] }
+
+      # Nada del tipo pedido paso los filtros, pero el tipo SI existe en el
+      # modelo: eso no es "no encontre nada", es "no hay uno asi" — y lo util
+      # es ofrecer los que si hay.
+      if best.empty? && kind_hits.any?
+        same_kind = candidates.select { |e| kind_hits.include?(e['kind']) }
+        unless same_kind.empty?
+          alt = same_kind.sort_by { |e| -(e['area_m2'] || 0).to_f }.first(3).map do |e|
+            { 'slug' => e['slug'], 'kind' => e['kind'], 'level' => e['level'],
+              'side_es' => e['side_es'], 'name' => e['name'],
+              'area_m2' => e['area_m2'] }.compact
+          end
+          return { 'query' => params['query'], 'surveyed' => true,
+                   'stale' => brief['edit_seq'] != Versioning.seq,
+                   'matches' => [], 'ambiguous' => false,
+                   'found_of_this_kind' => same_kind.length,
+                   'alternatives' => alt,
+                   'ask' => "no hay ninguno que cumpla toda la descripcion, pero " \
+                            "si hay #{same_kind.length} de ese tipo en el modelo. " \
+                            'Ofrecele estos y pregunta cual queria.' }
+        end
+      end
       top_score = best.empty? ? 0.0 : best.first['score'].to_f
       top = best.first(limit).map do |s|
         e = s['e']
@@ -1388,10 +1498,17 @@ module Archie
           'sill_m' => e['sill_m'],
           'pid' => e['pid'], 'opening_id' => e['opening_id'],
           'point' => e['point'], 'z' => e['z'],
-          # Relative to the best match in this result set, so the ranking is
-          # visible. An absolute score capped at 1.0 showed a window and a wall
-          # both at "1.0" when one clearly beat the other.
-          'confidence' => Util.r(top_score.positive? ? s['score'] / top_score : 0, 2),
+          # La confianza mezcla DOS cosas, y antes solo miraba una: que tan
+          # arriba quedo respecto del resto, y QUE PARTE DE LA PREGUNTA se
+          # llego a usar. Solo con lo primero, el mejor resultado siempre
+          # salia en 1.00 — "la ventana de la recamara de mi hija" contestaba
+          # con seguridad total habiendo entendido una palabra de tres. En una
+          # junta con cliente ese es el error que cuesta caro: no es no saber,
+          # es no avisar que no se sabe.
+          'confidence' => Util.r(
+            (top_score.positive? ? s['score'] / top_score : 0) *
+            (tokens.empty? ? 1.0 : s['used'].to_f / tokens.length), 2),
+          'not_understood' => (s['missed'].empty? ? nil : s['missed']),
           'why' => s['why'].join('; ')
         }.compact
       end
