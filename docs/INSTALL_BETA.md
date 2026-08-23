@@ -17,7 +17,7 @@ Necesitas tres cosas:
 - **SketchUp de escritorio, versión 2021 o más nueva.** La versión que corre
   en el navegador no sirve — no acepta extensiones.
 - **Claude Desktop**, con tu cuenta. Lo que uses se cobra a tu cuenta.
-- **La carpeta que te compartieron** (`archie-beta-0.5.2.zip`).
+- **La carpeta que te compartieron** (`archie-beta-0.5.3.zip`).
 
 Toma unos 10 minutos y no hay que saber nada de programación.
 
@@ -27,7 +27,7 @@ Toma unos 10 minutos y no hay que saber nada de programación.
 
 ### Paso 1 · Descomprime la carpeta
 
-Descomprime `archie-beta-0.5.2.zip` en un lugar donde la vayas a dejar
+Descomprime `archie-beta-0.5.3.zip` en un lugar donde la vayas a dejar
 **para siempre** — por ejemplo en `Documentos`.
 
 > **Importante:** no la borres ni la muevas después de instalar. Claude va a
@@ -83,9 +83,10 @@ Esto es lo único que se hace a mano, y es un menú de SketchUp.
 > español. Los nombres de abajo son literalmente lo que vas a ver.
 
 1. Abre **SketchUp**.
-2. Menú de arriba: **Window** → **Extension Manager**.
+2. Menú de arriba: **Extensions** → **Extension Manager**.
+   *(En SketchUp 2023 y anteriores está en **Window** → **Extension Manager**.)*
 3. Abajo a la izquierda hay un botón azul: **Install Extension**.
-4. Te pide un archivo. Elige **`archie_sketchup_v0.5.2.rbz`**, que está en la
+4. Te pide un archivo. Elige **`archie_sketchup_v0.5.3.rbz`**, que está en la
    carpeta que descomprimiste en el paso 1.
 5. **Cierra SketchUp y vuélvelo a abrir.**
 
@@ -272,7 +273,6 @@ de adivinar.
 
 **Lo que todavía no hace**
 
-- No mueve muros de lugar.
 - No sabe qué es una alberca, un coche o un mueble. Los ve como geometría sin
   clasificar y te lo dice.
 - No sabe para qué sirve un cuarto, a menos que tu modelo traiga capas o
@@ -305,16 +305,23 @@ y al estudiar el modelo te reporta qué porcentaje logró ubicar.
 
 ---
 
-## Reportar un problema
+## Reportar un problema — díselo a Claude
 
-Lo más útil, en este orden:
+No tienes que escribirme un correo largo. **Dile a Claude, ahí mismo:**
 
-1. **La frase exacta** que escribiste, tal cual.
-2. **Qué esperabas** y **qué pasó**.
-3. La respuesta de *"descríbeme el edificio"* — ahí viene la versión, los
-   niveles y qué tanto entendió, que casi siempre es donde está la pista.
+> **Esto salió mal: le pedí la ventana de la sala y me enseñó otra.
+> Hazme un reporte para Carlos.**
 
-No necesitas mandar el modelo. Si hace falta, te lo pedimos aparte.
+Archie arma un archivo de texto con todo lo que necesito para reproducirlo:
+versiones, qué modelo tenías abierto, qué entendió del modelo y qué
+herramientas se llamaron antes del error. Te dice dónde quedó el archivo y tú
+me lo mandas.
+
+**No incluye tu modelo ni su geometría** — sólo medidas, versiones y qué se
+llamó. Puedes abrirlo y leerlo antes de mandármelo.
+
+Claude también te lo va a ofrecer solo cuando algo falle, así que si te
+pregunta *"¿quieres que le arme el reporte a Carlos?"*, dile que sí.
 
 **Dudas → Carlos · charlesbueso@gmail.com**
 

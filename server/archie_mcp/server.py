@@ -197,6 +197,106 @@ def unname() -> dict:
 
 @mcp.tool()
 @logged
+def reportar_problema(que_paso: str, que_esperaba: str = "") -> dict:
+    """Empaqueta un reporte de problema para mandarle a Carlos.
+
+    OFRECE ESTA HERRAMIENTA POR TU CUENTA cuando algo falle: si otra
+    herramienta devuelve un error, si el arquitecto dice que algo salió mal,
+    que un número no cuadra, o que esperaba otra cosa. No esperes a que la
+    pida — un beta user no sabe que existe.
+
+    Recoge solo lo necesario para reproducir el problema: versiones, qué
+    modelo está abierto, el resumen del survey (niveles, conteos, cobertura) y
+    las últimas llamadas con sus errores. NO incluye el modelo ni su
+    geometría. Escribe un archivo de texto y devuelve su ruta: dile al
+    arquitecto que se lo mande a Carlos por correo o WhatsApp.
+
+    `que_paso` — con las palabras del arquitecto, tal cual las dijo.
+    `que_esperaba` — qué creía que iba a pasar, si lo dijo."""
+    import datetime
+    import pathlib as _pl
+
+    def _try(fn, default=None):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 — un reporte tiene que salir SIEMPRE
+            return default if default is not None else f"(no disponible: {e})"
+
+    ahora = datetime.datetime.now()
+    salud = _try(lambda: health_check(), {})
+    modelo = _try(lambda: bridge().send("get_model_ref"), {})
+    estado = _try(lambda: bridge().send("survey_state"), {})
+    resumen = _try(lambda: bridge().send("describe_building",
+                                         {"include_rooms": False}), {})
+
+    # Las últimas llamadas, con los errores primero: es donde está la pista.
+    lineas = []
+    try:
+        log = _pl.Path(CFG["log_dir"]) / "mcp_calls.jsonl"
+        crudas = log.read_text(encoding="utf-8").splitlines()[-40:]
+        for ln in crudas:
+            d = __import__("json").loads(ln)
+            pay = d.get("payload", {})
+            if "error" in pay:
+                lineas.append(f"  ERROR en {pay['error'].get('tool')}: "
+                              f"{str(pay['error'].get('message'))[:200]}")
+            elif pay.get("method") == "tools/call":
+                lineas.append(f"  llamada: {pay['params']['name']}")
+    except Exception:  # noqa: BLE001
+        lineas = ["  (no se pudo leer el registro)"]
+
+    destino = _pl.Path(CFG["db_path"]).parent / "reportes"
+    destino.mkdir(parents=True, exist_ok=True)
+    archivo = destino / f"reporte-{ahora:%Y%m%d-%H%M%S}.txt"
+
+    cuerpo = [
+        "REPORTE DE PROBLEMA — ARCHIE",
+        f"Fecha: {ahora:%Y-%m-%d %H:%M}",
+        "",
+        "QUE PASO (en palabras del arquitecto)",
+        f"  {que_paso}",
+        "",
+        "QUE ESPERABA",
+        f"  {que_esperaba or '(no lo dijo)'}",
+        "",
+        "VERSIONES",
+        f"  archie_mcp: {salud.get('archie_mcp')}",
+        f"  extension:  {salud.get('extension_version')}",
+        f"  sketchup:   {salud.get('sketchup')}",
+        f"  conectado:  {salud.get('sketchup_connected')}",
+        "",
+        "MODELO",
+        f"  archivo:   {modelo.get('title')}",
+        f"  guardado:  {not modelo.get('modified', True)}",
+        f"  estudiado: {estado.get('surveyed')}  (desactualizado: {estado.get('stale')})",
+        "",
+        "LO QUE ARCHIE ENTENDIO DEL MODELO",
+        f"  niveles:   {[lv.get('id') for lv in (resumen.get('levels') or [])]}",
+        f"  conteos:   {resumen.get('counts')}",
+        f"  cobertura: {(resumen.get('coverage') or {}).get('horizontal_accounted_pct')}%",
+        f"  anomalias: {resumen.get('anomalies')}",
+        "",
+        "ULTIMAS LLAMADAS",
+        *(lineas or ["  (ninguna)"]),
+        "",
+        "-" * 60,
+        "Este archivo NO contiene tu modelo ni su geometria: solo medidas,",
+        "versiones y que herramientas se llamaron. Puedes abrirlo y leerlo",
+        "antes de mandarlo.",
+    ]
+    archivo.write_text(chr(10).join(cuerpo), encoding="utf-8")
+
+    return {
+        "archivo": str(archivo),
+        "que_hacer": f"Mandale este archivo a Carlos (charlesbueso@gmail.com). "
+                     f"Esta en: {archivo}",
+        "contiene": "versiones, que modelo esta abierto, el resumen del survey "
+                    "y las ultimas llamadas. NO incluye el modelo.",
+    }
+
+
+@mcp.tool()
+@logged
 def get_model_info(include_top_level: bool = True) -> dict:
     """Survey the open SketchUp model: slabs (losas) with thicknesses,
     storey/finished-floor levels, container counts, top-level structure.
@@ -303,9 +403,17 @@ def make_unique(pid: int = 0, deep: bool = True, ref: str = "") -> dict:
 def transform_component(pid: int = 0, move: list = [], scale: list = [],
                         set_size: list = [], anchor: str = "center",
                         auto_unique: bool = True, ref: str = "") -> dict:
-    """Move, scale or resize ANY container — the general-purpose editor for
-    geometry that is neither an opening nor a slab: ledges, sills, parapets,
-    furniture, massing blocks.
+    """Move, scale or resize ANY container — including WALLS. The
+    general-purpose editor for geometry that is neither an opening nor a slab:
+    walls, ledges, sills, parapets, furniture, massing blocks.
+
+    THIS IS THE TOOL FOR "recorre ese muro medio metro". It works when the wall
+    is a group or component (pass its `ref` or `pid`). Two honest limits to
+    relay before doing it: a wall built from loose faces at the model root has
+    no container to move — say so instead of trying; and moving a wall moves
+    ONLY that wall, so adjacent walls, the floor slab and anything butting into
+    it do not follow. Offer to locate() it first so the architect sees which
+    wall, and warn that the junctions will need fixing.
 
     - `move`: [dx, dy, dz] metres.
     - `set_size`: [x, y, z] target size in metres; pass null for axes to leave
